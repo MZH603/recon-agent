@@ -12,7 +12,7 @@ CONCURRENT_FINGERPRINT = 3  # HARD: 并发指纹主机上限（不同主机并�
 
 
 async def collect_tech_cards(hosts: list[str], settings: Settings | None = None) -> list[dict]:
-    """并发指纹采集（跨主机并行，每主机仍受 L0 限速约束）。
+    """并发指纹采集（跨主机并行，每主机仍受被动礼貌间隔限速约束）。
 
     HARD: 并发仅作用于不同主机（每主机独立工具实例→独立限速器），
     同一主机的请求仍串行限速。总出站速率 ≈ 3 × (1/1.75s) ≈ 1.7 req/s，远低于扫描特征阈值。

@@ -165,7 +165,7 @@ class ScannerTool(BaseTool):
     def __init__(self, config, settings, lock):
         self.config=config;self.settings=settings;self._lock=lock
         self.name=NAMES[config.kind];self.min_level=1 if config.kind=='subfinder' else 2
-        self.risk_level='低' if self.min_level==0 else '高'
+        self.risk_level='高'
         self.description='Controlled optional '+config.kind+' profile; explicit bounded scope and immutable evidence'
         if config.kind=='subfinder':
             self.description+='; passive hackertarget source only, incomplete enumeration'
@@ -222,7 +222,7 @@ class ScannerTool(BaseTool):
                         if key.lower() in ('http_proxy','https_proxy','all_proxy','subfinder_config','subfinder_provider_config'):env.pop(key)
                     commands=[]
                     if kind=='subfinder':
-                        passive_delay=max(1,math.ceil(max(getattr(self.settings,'L0_DELAY_RANGE',(1,2.5)))))
+                        passive_delay=max(1,math.ceil(max(getattr(self.settings,'PASSIVE_DELAY_RANGE',(1,2.5)))))
                         if passive_delay>3600:raise ValueError('passive delay exceeds supported provider rate period')
                         period='m' if passive_delay<=60 else 'h'
                         # Many upstream sources run concurrently, and crtsh can

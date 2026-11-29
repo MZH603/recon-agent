@@ -12,7 +12,7 @@ def configured_extension_rows(profile):
             "name": NAMES[item.kind],
             "kind": "extension:command",
             "enabled": item.enabled,
-            "min_level": 0 if item.kind == "subfinder" else 2,
+            "min_level": 1 if item.kind == "subfinder" else 2,  # v1.2：L0 已并入 L1
             "status": _executable_status(item.executable or item.kind),
         }
         for item in profile.extension_tools.scanners
@@ -24,14 +24,14 @@ def configured_extension_rows(profile):
         )
         rows.append({
             "id": "extension:search", "name": "web_search (" + search.provider + ")",
-            "kind": "extension:search", "enabled": search.enabled, "min_level": 0,
+            "kind": "extension:search", "enabled": search.enabled, "min_level": 1,
             "status": "configured-http" if os.environ.get(key) else "requires-api-key",
         })
     if profile.extension_tools.caido is not None:
         ready = bool(os.environ.get(profile.extension_tools.caido.token_env))
         rows.append({
             "id": "extension:caido", "name": "Caido 只读查询", "kind": "extension:proxy",
-            "enabled": profile.extension_tools.caido.enabled, "min_level": 0,
+            "enabled": profile.extension_tools.caido.enabled, "min_level": 1,
             "status": "configured-http" if ready else "requires-api-key",
         })
     return rows

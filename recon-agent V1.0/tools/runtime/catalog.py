@@ -13,6 +13,8 @@ class CatalogParams(BaseModel):
 
 class ToolCatalogTool(BaseTool):
     name = 'tool_catalog'
+    min_level = 1            # v1.2：显式声明（默认已为 1）；本地目录零目标接触
+    local_only = True
     cacheable = False
     description = '搜索工具目录；select 指定工具名以披露自定义工具或 MCP 的完整参数 Schema，授权门控仍生效'
     params_model = CatalogParams

@@ -7,3 +7,4 @@ reports/
 .pytest_tmp/
 .ofa_env/
 .zcode/
+auth/

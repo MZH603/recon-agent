@@ -1,6 +1,11 @@
 """全级联扫描（L1 基础侦察→L2→L3，v1.1 起 L0 并入 L1）：状态按目标分文件存储，消除跨目标污染。
 
-修复清单（本轮）：
+v1.2 多 agent 并发编排：run() 默认派发到 core.multiagent.ScanCoordinator——
+不同主机由多个确定性角色 agent 并行推进，同一主机严格串行（工具粒度主机闸门），
+每主机限速/熔断/低扰动 HARD 语义不变；--serial 回退本文件的单 agent 串行路径
+（run_serial，与 v1.1 行为逐字节一致）。
+
+历史修复清单：
 - 状态文件按目标分文件存储（scan_state_<safe_target>.json）
 - 门控一致性：--auto-confirm 为显式参数（移除 isatty 推断）
 - 深度指纹逐台落盘（每台完成后即写盘，非整轮结束才写）
@@ -12,36 +17,26 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import hashlib
 import json
-import os
 import sys
 import time
 from os import getenv
 from pathlib import Path
 
+from core.multiagent.constants import (MAIN_PORTS, SANDBOX_SELFTEST,  # noqa: F401
+                                       SUB_PATHS)
+from core.multiagent.units import (dir_targets_from_cards, env_first_sort,
+                                   high_value_hosts)
 from gate.scan_gate import ScanGate
 from model.base import NormalizedToolCall
-from platforms.tools import find_tool
 from observability.metrics import TaskMetrics
 from output.report_builder import ReportBuilder
+from platforms.tools import find_tool
 from tools.registry import build_default
 from utils.config import Settings, get_settings
 from utils.logger import audit, err, info, ok, section, warn
 
-MAIN_PORTS = "80,443,22,8080,8443,3389,3306,5432,6379,9929,31337"
-SUB_PATHS = ["/admin", "/login", "/api", "/.env", "/.git/HEAD", "/robots.txt",
-             "/actuator", "/swagger-ui.html", "/adminer.php", "/wp-login.php",
-             "/console", "/docs"]
 SAVE_EVERY = 1   # HARD: 深度指纹每台落盘（非整轮结束才写）
-
-# L2 沙箱链路自检：纯计算脚本（沙箱 HARD 禁止一切网络/文件/子进程导入，
-# 安全响应头信息由 deep_fingerprint 卡片的「安全头」字段提供）。
-SANDBOX_SELFTEST = '''"""沙箱自检：纯计算验证三层沙箱执行链路（无网络/无文件/无受限导入）。"""
-import math
-import platform
-print("sandbox-ok", math.gcd(1071, 462), platform.python_version())
-'''
 
 
 def _safe_target(target: str) -> str:
@@ -120,8 +115,13 @@ def save_state(target: str, state: dict) -> None:
                     encoding="utf-8", newline="")
 
 
-def make_cascade_gate(target: str, level: int, auto_confirm: bool) -> ScanGate:
-    """级联门控：level≥2/3 需三次解锁。auto_confirm 为显式参数（非 isatty 推断）。"""
+def make_cascade_gate(target: str, level: int, auto_confirm: bool,
+                      prompt_fn=None) -> ScanGate:
+    """级联门控：level≥2/3 需三次解锁。auto_confirm 为显式参数（非 isatty 推断）。
+
+    prompt_fn（v1.2 Web 控制台）：注入异步提示应答器（如浏览器中继）——
+    确认码仍由操作者逐字输入，门控 HARD 语义不变；缺省 None 时行为与历史逐字节一致。
+    """
     if auto_confirm and level >= 2:
         # --auto-confirm（仅限授权测试目标自动化验证）按提示内容应答三级门控与逐项确认。
         # 不能用顺序队列：L3 级联里逐项确认（confirm_step）与三级解锁共用同一 prompt_fn，
@@ -161,6 +161,9 @@ def make_cascade_gate(target: str, level: int, auto_confirm: bool) -> ScanGate:
         gate.request_level_2_step = step2_wrapper  # type: ignore[method-assign]
         gate.request_level_3_step = step2_wrapper_l3  # type: ignore[method-assign]
         return gate
+    if prompt_fn is not None:
+        return ScanGate(target, batch_mode=False, is_tty=True,
+                        requested_level=level, prompt_fn=prompt_fn)
     return ScanGate(target, batch_mode=False, is_tty=sys.stdin.isatty(), requested_level=level)
 
 
@@ -209,10 +212,9 @@ async def stage_l1(target: str, alive: list[str], registry, builder: ReportBuild
     hosts = [target] + [h for h in alive if h != target]
     section(f"Stage L1 · 基础侦察·隐蔽端口段（{len(hosts)} 台存活资产）")
 
-    # 每主机并行，受各自レート限制器控制；整体并发由 MAX_CONCURRENCY / 每主机限速决定
-    # 使用信号量限制同时进行的主机数，避免超过总并发上限
-    concurrency = getattr(state, '_l1_concurrency', 1)
-    sem = asyncio.Semaphore(concurrency)
+    # v1.2：主机级并行由多 agent 编排路径承担；串行回退路径保持逐台执行。
+    # 原 getattr(state, '_l1_concurrency', 1) 对 dict 取属性恒为 1（死旋钮），已移除。
+    sem = asyncio.Semaphore(1)
 
     async def _scan_one(host: str, index: int) -> None:
         async with sem:
@@ -272,16 +274,7 @@ async def stage_l2(target: str, alive: list[str], registry, builder: ReportBuild
             return
 
     section("Stage L2 · 高价值子域定向路径枚举")
-    interesting = set()
-    for card in builder.data.tech_cards:
-        h = str(card.get("host", ""))
-        tech = card.get("tech") or {}
-        if h and not card.get("error") and (
-            tech.get("system") or tech.get("middleware") or tech.get("server")
-        ):
-            interesting.add(h)
-    if not interesting:
-        interesting = {target}
+    interesting = dir_targets_from_cards(builder.data.tech_cards) or {target}
     dir_targets = sorted(interesting)[:10]
     ok(f"定向枚举目标 {len(dir_targets)} 台")
     for host in dir_targets:
@@ -403,18 +396,9 @@ async def stage_l3(target: str, alive: list[str], registry, builder: ReportBuild
     # 9) 深度目录枚举 + API 文档探测 + 参数挖掘 + 初步脆弱面（≤5 台）
     # 评审 P1-8：筛选 = 指纹特征键 ∪ 端口可达主机；环境类资产（staging/e2e/
     # pre/uat/integration）排序优先——往往是最有价值目标。
-    interesting = set()
-    for card in builder.data.tech_cards:
-        h = str(card.get("host", ""))
-        tech = card.get("tech") or {}
-        if h and not card.get("error") and (
-            tech.get("server") or tech.get("frontend") or tech.get("system")
-            or tech.get("middleware") or tech.get("framework")):
-            interesting.add(h)
-    interesting |= {h for h, ports in port_map.items() if ports}
-    env_first = sorted(interesting, key=lambda h: (
-        0 if any(k in h.lower() for k in ("staging", "e2e", "pre-", "uat", "integration"))
-        else 1, h))
+    # （v1.2：筛选口径抽至 core.multiagent.units，与多 agent 编排路径共用）
+    interesting = high_value_hosts(builder.data.tech_cards, port_map)
+    env_first = env_first_sort(interesting)
     for host in env_first[:5]:
         if gate.current_level() < 3:
             return
@@ -452,12 +436,103 @@ async def stage_l3(target: str, alive: list[str], registry, builder: ReportBuild
 
 
 async def run(target: str, authorized: bool, level: int, auto_confirm: bool, note: str,
-              settings: Settings | None = None) -> int:
+              settings: Settings | None = None, *, serial: bool = False,
+              agents: int | None = None, gate: ScanGate | None = None,
+              prompt_fn=None) -> int:
+    """级联入口（v1.2 分发器）：默认多 agent 并发编排；--serial 回退单 agent 串行路径。
+
+    多 agent 模式（core.multiagent.ScanCoordinator）：
+    - 不同主机由多个确定性角色 agent 并行推进，同一主机严格串行（主机闸门）；
+    - L2/L3 三级解锁仍在派发前完成，逐项确认经 gate 提示锁串行；
+    - 状态落盘经 coordinator 单写者漏斗，schema 与续跑语义不变。
+
+    gate/prompt_fn（v1.2 Web 控制台）：外部预构建门控（可保持引用做优雅中止）或
+    注入提示应答器；缺省 None 时行为与历史逐字节一致。
+    """
     settings = settings or get_settings()
     if not authorized:
         err("必须 --authorized（HARD）")
         return 2
-    gate = make_cascade_gate(target, level, auto_confirm)
+    if serial or not getattr(settings, "MULTI_AGENT_ENABLED", False):
+        return await run_serial(target, level, auto_confirm, note, settings,
+                                prompt_fn=prompt_fn, gate=gate)
+
+    if gate is None:
+        gate = make_cascade_gate(target, level, auto_confirm, prompt_fn=prompt_fn)
+    registry = _CountingRegistry(build_default(settings, gate, target))
+    scan_started = time.strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        if note:
+            audit("cascade_authorization", {"target": target, "level": level, "note": note})
+            info(f"授权背景已记录: {note}")
+        builder = ReportBuilder(target, scan_level=0,
+                                strategy_note=(f"级联扫描 L1→L{level}"
+                                               f"（多 agent 并发编排 ×{agents or '默认'}；"
+                                               "L0 已并入 L1；高级别自动包含全部低等级）"))
+        # 评审 P2-9：授权声明与采集窗口入报告（与审计 cascade_authorization 同源）
+        builder.data.authorization_note = note or "（未提供 --note；授权声明见审计日志）"
+        builder.data.port_scan_scope = f"MAIN_PORTS {len(MAIN_PORTS.split(','))} 端口（{MAIN_PORTS}），限速 TCP Connect"
+        state = load_state(target)
+        done_hosts = set(state["done"])
+        builder.data.port_map.update(state["port_map"])
+        builder.add_tech_cards(state["deep_cards"])
+
+        from core.multiagent.coordinator import ScanCoordinator
+        coord = ScanCoordinator(target=target, registry=registry, builder=builder,
+                                settings=settings, gate=gate, state=state,
+                                agents=agents, save_state_fn=save_state)
+
+        if level >= 1 and gate.current_level() >= 1:
+            alive = await coord.passive_phase()
+            if alive is None:
+                err("资产枚举未完成；为避免遗漏授权资产，已停止后续 L1/L2/L3。")
+                return 2
+            state["subdomains"] = builder.data.subdomains
+            state["alive"] = alive
+            await coord.port_phase(alive)
+            builder.data.port_map.update(state["port_map"])
+        else:
+            err("[门控] 级别 0（未解锁）：L0 已并入 L1 基础侦察，请用 --profile stealth/--level 1 及以上")
+            return 2
+        if level >= 2:
+            plan = (f"级联 L2（多 agent ×{coord.pool}）：深度指纹 {len(alive)} 台"
+                    "+ 定向路径枚举（从指纹卡片动态选取）")
+            for step in (1, 2, 3):
+                granted, text = await gate.request_level_2_step(step, plan=plan)
+                if not granted:
+                    err(f"L2 门控第 {step}/3 步未通过（{text!r}）→ 以当前级别 L{gate.current_level()} 出报告")
+                    level = gate.current_level()
+                    break
+            else:
+                ok(f"L2 已解锁，签名校验: {gate.verify_signature()}")
+                await coord.fingerprint_phase(alive, done_hosts)
+        if level >= 3:
+            plan = (f"级联 L3（多 agent ×{coord.pool}·自适应低扰动·全矩阵）：目标级核心链"
+                    "（DNS 枚举/存活+OS/虚拟主机/源站线索/PTR 反查/云存储）∥ 主机级 agent"
+                    "（banner/拓扑追踪/深度目录/API 文档/参数挖掘/初步脆弱面）"
+                    f"（{len(alive)} 台存活）")
+            for step in (1, 2, 3):
+                granted, text = await gate.request_level_3_step(step, plan=plan)
+                if not granted:
+                    err(f"L3 门控第 {step}/3 步未通过（{text!r}）→ 以当前级别 L{gate.current_level()} 出报告")
+                    level = gate.current_level()
+                    break
+            else:
+                ok(f"L3 已解锁，签名校验: {gate.verify_signature()}")
+                await coord.active_phase(alive)
+
+        return await _finalize(builder, gate, registry, target, scan_started, violations=0)
+    finally:
+        await registry.aclose()
+
+
+async def run_serial(target: str, level: int, auto_confirm: bool, note: str,
+                     settings: Settings | None = None, *, prompt_fn=None,
+                     gate: ScanGate | None = None) -> int:
+    """单 agent 串行路径（--serial 回退；与 v1.1 行为逐字节一致）。"""
+    settings = settings or get_settings()
+    if gate is None:
+        gate = make_cascade_gate(target, level, auto_confirm, prompt_fn=prompt_fn)
     registry = _CountingRegistry(build_default(settings, gate, target))
     scan_started = time.strftime("%Y-%m-%d %H:%M:%S")
     try:
@@ -512,30 +587,37 @@ async def run(target: str, authorized: bool, level: int, auto_confirm: bool, not
                 ok(f"L3 已解锁，签名校验: {gate.verify_signature()}")
                 await stage_l3(target, alive, registry, builder, state, gate)
 
-        builder.data.scan_level = gate.current_level()
-        metrics = TaskMetrics()
-        metrics.tool_calls = registry.calls
-        metrics.tool_success = registry.successes
-        metrics.scan_level_reached = gate.current_level()
-        metrics.stealth_violations = violations
-        builder.data.scan_window = f"{scan_started} — {time.strftime('%Y-%m-%d %H:%M:%S')}"
-        builder.data.next_steps = _build_next_steps(builder.data, gate.current_level())
-        from platforms.paths import get_output_dir
-        builder.data.raw_refs = [
-            f"审计日志: {Path(getenv('APPDATA', '~/')) / 'recon-agent' / 'audit.log'}（哈希链，"
-            f"{len(builder.data.notes)} 条采集备注可交叉核对）",
-            f"状态文件: {_state_path(target).resolve()}",
-            f"报告目录: {get_output_dir().resolve()}（同名 .json 为全量结构化数据，"
-            f".csv 为资产清单）",
-            f"工具版本: recon-agent V1.0 · Python {sys.version.split()[0]} · "
-            f"端口扫描 {'nmap' if find_tool('nmap') else 'builtin_socket 降级'}",
-        ]
-        paths = builder.save(metrics)
-        section("级联扫描完成")
-        ok(f"级别 L{gate.current_level()} · 标准报告: {paths['markdown']}")
-        return 0
+        return await _finalize(builder, gate, registry, target, scan_started, violations)
     finally:
         await registry.aclose()
+
+
+async def _finalize(builder: ReportBuilder, gate: ScanGate,
+                    registry: "_CountingRegistry", target: str,
+                    scan_started: str, violations: int) -> int:
+    """公共报告尾段（串行与多 agent 共用）：metrics/next_steps/raw_refs/save。"""
+    builder.data.scan_level = gate.current_level()
+    metrics = TaskMetrics()
+    metrics.tool_calls = registry.calls
+    metrics.tool_success = registry.successes
+    metrics.scan_level_reached = gate.current_level()
+    metrics.stealth_violations = violations
+    builder.data.scan_window = f"{scan_started} — {time.strftime('%Y-%m-%d %H:%M:%S')}"
+    builder.data.next_steps = _build_next_steps(builder.data, gate.current_level())
+    from platforms.paths import get_output_dir
+    builder.data.raw_refs = [
+        f"审计日志: {Path(getenv('APPDATA', '~/')) / 'recon-agent' / 'audit.log'}（哈希链，"
+        f"{len(builder.data.notes)} 条采集备注可交叉核对）",
+        f"状态文件: {_state_path(target).resolve()}",
+        f"报告目录: {get_output_dir().resolve()}（同名 .json 为全量结构化数据，"
+        f".csv 为资产清单）",
+        f"工具版本: recon-agent V1.0 · Python {sys.version.split()[0]} · "
+        f"端口扫描 {'nmap' if find_tool('nmap') else 'builtin_socket 降级'}",
+    ]
+    paths = builder.save(metrics)
+    section("级联扫描完成")
+    ok(f"级别 L{gate.current_level()} · 标准报告: {paths['markdown']}")
+    return 0
 
 
 def _build_next_steps(data, level: int) -> list[dict]:
@@ -611,14 +693,18 @@ def _build_next_steps(data, level: int) -> list[dict]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="全级联扫描 L1→L2→L3（L0 已并入 L1；高级别自动包含低等级）")
+    parser = argparse.ArgumentParser(description="全级联扫描 L1→L2→L3（默认多 agent 并发编排；--serial 回退串行）")
     parser.add_argument("--target", required=True)
     parser.add_argument("--authorized", action="store_true")
     parser.add_argument("--level", type=int, default=2, choices=(0, 1, 2, 3))  # 0=未解锁（L0 已并入 L1）
     parser.add_argument("--auto-confirm", action="store_true")
     parser.add_argument("--note", default="")
+    parser.add_argument("--serial", action="store_true", help="回退单 agent 串行路径（v1.2 前行为）")
+    parser.add_argument("--agents", type=int, default=None,
+                        help="主机级 agent 并发数（1-4，默认取 AGENT_POOL_DEFAULT=2）")
     args = parser.parse_args(argv)
-    return asyncio.run(run(args.target, args.authorized, args.level, args.auto_confirm, args.note))
+    return asyncio.run(run(args.target, args.authorized, args.level, args.auto_confirm,
+                           args.note, serial=args.serial, agents=args.agents))
 
 
 if __name__ == "__main__":

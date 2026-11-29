@@ -1,0 +1,13 @@
+id: spring-actuator-exposure
+name: Spring Boot Actuator 未授权暴露（候选）
+severity: high
+method: GET
+path: /actuator
+description: 单次 GET /actuator；status 200 且返回体含 actuator 特征字段即判候选（HARD：待人工复核定级）
+matchers:
+  - type: status
+    status: 200
+  - type: word
+    part: body
+    words: ["_links", "self"]
+    condition: and

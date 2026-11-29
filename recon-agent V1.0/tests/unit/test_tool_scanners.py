@@ -130,7 +130,7 @@ def test_subfinder_single_passive_provider_policy(tmp_path,monkeypatch):
     async def sleep(delay):delays.append(delay)
     monkeypatch.setattr(m.asyncio,'sleep',sleep)
     monkeypatch.setenv('SUBFINDER_CONFIG','foreign-user-config.yaml')
-    config=settings(tmp_path,[{'kind':'subfinder','enabled':True}]);config.L0_DELAY_RANGE=(1,2.5)
+    config=settings(tmp_path,[{'kind':'subfinder','enabled':True}]);config.PASSIVE_DELAY_RANGE=(1,2.5)
     tool=m.build_scanner_tools(config)[0]
     result=asyncio.run(tool.run(m.ScannerParams(target='example.com')))
     assert result.success

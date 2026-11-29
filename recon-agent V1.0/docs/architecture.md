@@ -19,6 +19,10 @@ core/
   prompts.py                   提示词加载及动态信息组装
   prompt_templates/session.md  当前会话的默认主提示词
   orchestration/               Agent 决策、授权、执行、评估和持久化
+  multiagent/                  级联扫描多 agent 并发编排（v1.2）
+    constants.py               串行/编排两路径共享的常量（端口面/路径表/沙箱自检）
+    units.py                   原子工作单元与目标筛选助手（与串行路径同口径）
+    coordinator.py             ScanCoordinator：角色 agent 池 + 状态单写者漏斗
 model/
   lazy.py                      延迟初始化模型；启动时不发模型请求
   service.py                   模型调用、流式转发、用量与费用登记
@@ -38,7 +42,12 @@ efficiency/                    预算、上下文压缩与去重
 hallucination/                 证据绑定、冲突与一致性检查
 output/                        报告构建、保存与差异
 platforms/                     平台路径、子进程与同步工作进程
-server/                        向外提供 MCP 服务
+server/                        向外提供 MCP 服务与本地 Web 控制台
+  mcp_server.py                MCP stdio 服务器
+  tools_bridge.py              MCP → ToolRegistry 桥接
+  web_server.py                Web 控制台：Starlette 应用/路由/鉴权/WS（v1.2）
+  web_runtime.py               Web 运行时：LogTap/GateRelay/ScanManager/SessionManager
+  web_static/                  Web 前端（原生 JS 单页，极简科技风，无构建）
 scripts/                       确定性扫描与辅助脚本
 knowledge/、observability/     CVE/快照、指标
 utils/                         配置、日志和缓存
@@ -64,9 +73,70 @@ Agent 主循环为 `decide → validate → authorize → execute → evaluate`�
 ## 其他运行模式
 
 - 默认确定性模式：`cli.pipeline → collectors/工具 → output`。部分收集仍直接调用工具，并未全部统一到注册表；统一执行入口属于后续行为调整。
-- 级联扫描：`scripts.full_scan` 等复用工具注册表和报告构建。
+- 级联扫描：`scripts.full_scan.run` 为分发器——默认派发到 `core.multiagent.ScanCoordinator`（多 agent 并发编排）；`--serial` 或 `MULTI_AGENT_ENABLED=false` 回退 `run_serial`（v1.1 串行路径，行为不变）。
 - 向外提供 MCP：`server.mcp_server → server.tools_bridge → ToolRegistry`。
 - 接入外部 MCP：`tools.adapters.mcp_tools → tools.adapters.mcp_client → 外部服务器`。
+- 本地 Web 控制台：`cli.main --web → server.web_server（Starlette/uvicorn，127.0.0.1 + token）`，
+  扫描经 `web_runtime.ScanManager` 在同一事件循环进程内运行，会话经 `SessionManager`
+  驱动 `create_session_runtime`；门控确认经 `GateRelay` 转发到浏览器逐字应答
+  （HARD 语义不变）。
+
+## Web 控制台（v1.2）
+
+`recon-agent --web` 启动本地控制台（仅 127.0.0.1，每进程随机 token，沿用
+`cli/tui_bridge.py` 鉴权模式）。前端为 `server/web_static/` 下无构建原生 JS 单页
+应用（11 个面板：总览/级联扫描/快速 L1/LLM 会话/报告中心/工具目录/审计/自检/
+清理/配置/MCP）。
+
+安全与执行语义：
+
+- 全部 `/api/*` 与 `/ws` 校验 token（`X-Recon-Token` 头或 `?token=`），
+  `hmac.compare_digest` 恒定时间比较；无令牌 401 / WS code 1008 拒连；
+- 日志流：`utils.logger.subscribe` 广播钩子 → `LogTap` 环形缓冲 + WebSocket
+  队列（跨线程安全，doctor 在工作线程运行）；
+- 门控中继：`GateRelay` 把 `ScanGate` 提示推送到浏览器模态，操作者逐字输入
+  确认码（断线重连重放未应答提示）；优雅中止 = `gate.abort()`（按当前级别出报告），
+  强制取消 = task.cancel；
+- 扫描管理：同目标互斥、不同目标并行（共享 v1.2 多 agent 安全底座）；
+  会话管理：每会话互斥锁 + `on_event` 事件流 + 会话报告；
+- 响应脱敏：`*_API_KEY/_SECRET`、`api_key`、`password` 一律 `***`；
+  报告读取走文件名白名单（`recon_*`/`scan_state_*`，防路径穿越）；
+- 配置编辑：config.yaml 原文保存前经 `Settings(**yaml)` pydantic 校验，
+  失败拒绝写盘；「重载」触发 `get_settings.cache_clear()`。
+
+## 级联多 agent 并发编排（v1.2）
+
+级联扫描的并发模型为**主机级并行**：多个确定性角色 agent（无 LLM 参与）各负责
+不同主机同时推进，同一主机严格串行——并发只来自「不同主机同时扫」，
+每主机限速/熔断/低扰动 HARD 语义不放宽。
+
+角色划分（`core/multiagent/coordinator.py`）：
+
+| 角色 | 职责 |
+|---|---|
+| PassiveAgent | L1 被动段两波并行：`subdomain_enum ∥ expand_assets` → `enrich_recon ∥ expand_intel` |
+| PortScanAgent | L1 隐蔽端口段：每主机一个任务，agent 池并发 |
+| FingerprintAgent | L2：deep_fingerprint 主机队列 × N worker，随后 dir_enum 高价值主机 × N |
+| HostAgent | L3 主战场：每台主机串行执行 banner → topology_trace → dir_enum_deep → api_doc_probe → param_mining → surface_check |
+| ActiveCoreAgent | L3 目标级单调用链：dns_enum → alive_os_probe → vhost_scan → origin_hunt → reverse_dns → cloud_enum，与 HostAgent 并行重叠 |
+| ReportAgent | 收尾复用 `full_scan._finalize` 公共尾段（next_steps/metrics/save） |
+
+并发安全底座（`security/shared_limits.py` + `tools/registry.py` 收口）：
+
+- **主机闸门**：`ToolRegistry.execute` 对非豁免工具持有每主机工具粒度锁——
+  任意时刻同一主机至多一个工具调用在执行（目标侧合并速率 = 单 agent 速率）；
+- **共享熔断**：`DisturbanceController` 每主机单实例（`get_shared_controller`），
+  熔断/退避/冷却状态跨工具、跨 agent 可见；
+- **全局 inflight**：同时在飞工具调用 ≤ `MULTI_AGENT_MAX_INFLIGHT`（默认 4）；
+- **零目标接触豁免**：`THIRD_PARTY_ONLY_TOOLS`（reverse_dns/cloud_enum 等
+  只打第三方 API 的工具）不占目标主机闸门；
+- **审计链**：`utils/logger.audit` 读尾→计算→追加整体持进程锁 + best-effort
+  OS 文件锁，并发写下哈希链不断裂；
+- **状态单写者**：`scan_state_<target>.json` 只经 coordinator 落盘漏斗写入，
+  schema 与续跑键不变（`--serial` 与编排路径共享同一状态文件）。
+
+agent 池大小：`--agents N`（1..4）或 `AGENT_POOL_DEFAULT`（默认 2），
+绝对上限 `AGENT_POOL_HARD=4`（= L3_CONCURRENCY_HARD）。
 
 ## V1.0 新增能力
 

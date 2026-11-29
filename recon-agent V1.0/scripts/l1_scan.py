@@ -1,10 +1,10 @@
 """L1 扫描 + 全程功能 QA（授权目标）。
 
-流程：QA1 门控拒绝检查（L0 下 L1 工具必须被拒）→ L1 显式确认 → 子域枚举 →
+流程：QA1 门控拒绝检查（未解锁级别 0 时 L1 工具必须被拒）→ L1 显式确认 → 子域枚举 →
 主站+存活子域限速端口扫描（逐台计时验证限速下界）→ 标准报告生成 → QA 清单输出。
 
 QA 检查项（对应设计要求）：
-1. L0 下 L1 工具被门控拒绝（HARD）
+1. 未解锁级别 0 时 L1 工具被门控拒绝（HARD）
 2. batch 下 requested_level=1 显式声明即一次确认（设计语义）
 3. 端口扫描成功且耗时 ≥ 尝试次数×3s（限速下界）
 4. 失败即停生效（stopped_early 可观察）
@@ -51,12 +51,12 @@ async def run(target: str, authorized: bool, note: str) -> int:
     if note:
         audit("l1_authorization_context", {"target": target, "note": note})
 
-    # ---- QA1：L0 下 L1 工具必须被门控拒绝（HARD）----
+    # ---- QA1：未解锁级别 0 时 L1 工具必须被门控拒绝（HARD）----
     gate0 = ScanGate(target, batch_mode=True, is_tty=False)
     reg0 = build_default(settings, gate0, target)
     r0 = await reg0.execute(NormalizedToolCall(
         id="qa-gate", name="nmap_scan", arguments={"target": target, "ports": "80,443"}))
-    qa("L0 下 L1 工具被门控拒绝", (not r0.success) and "[门控]" in r0.error, r0.error[:80])
+    qa("未解锁时 L1 工具被门控拒绝", (not r0.success) and "[门控]" in r0.error, r0.error[:80])
 
     # ---- L1 会话（batch 下显式 requested_level=1 = 一次性确认，审计留痕）----
     gate = ScanGate(target, batch_mode=True, is_tty=False, requested_level=1)
@@ -67,8 +67,8 @@ async def run(target: str, authorized: bool, note: str) -> int:
     registry = build_default(settings, gate, target)
     builder = ReportBuilder(target, scan_level=1, strategy_note="L1 隐蔽主动（子域枚举+限速端口扫描）")
 
-    # ---- 子域枚举（L0 自动）----
-    section("子域枚举（L0）")
+    # ---- 子域枚举（L1 被动段）----
+    section("子域枚举（L1 被动段）")
     sub = await registry.execute(NormalizedToolCall(
         id="s1", name="subdomain_enum",
         arguments={"target": target, "recursive": True, "brute": True, "max_hosts": 100}))

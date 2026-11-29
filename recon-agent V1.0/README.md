@@ -2,7 +2,7 @@
 
 授权安全测试的信息搜集工具，提供确定性采集、受控级联、LangGraph 交互会话与 MCP 接入。工具结果通过代码层 Schema、合规、范围、门控及预算校验，输出带来源的 Markdown、JSON、CSV 报告。
 
-**工具优先原则**：遇到扫描或分析问题，优先使用对应内置工具（dns_query→fingerprint→port_scan→dir_enum），无工具时再编写一次性脚本。仅用于已获合法授权的目标。L0 是受控采集级别；HTTP 指纹、探活和证书 SAN 查询可能向远端发请求，不能理解为全部纯被动。
+**工具优先原则**：遇到扫描或分析问题，优先使用对应内置工具（dns_query→fingerprint→port_scan→dir_enum），无工具时再编写一次性脚本。仅用于已获合法授权的目标。级别 0 仅表示"未解锁"（L0 已并入 L1）；HTTP 指纹、探活和证书 SAN 查询可能向远端发请求，不能理解为全部纯被动。
 
 **核心能力（V1.0 新增）**：
 - **Nuclei 兼容模板验证引擎**：内置/自定义 YAML 模板，单次 GET/HEAD，匹配器支持 status/word/regex，离线验证零网络
@@ -188,13 +188,28 @@ recon-agent --session -t example.com --authorized -o reports --output-format jso
 | `/new` | 保存旧任务及历史，开启新任务及上下文；不自动调用模型或扫描 |
 | `/budget cost 1` | 追加当前任务 USD 1 费用上限；不清零已用量，费用允许后恢复 |
 | `stop` | 取消并保存当前任务，普通追问仍属于当前任务 |
-| `abort` | 取消当前任务并退回 L0，继续等待；本进程不再升级 |
+| `abort` | 取消当前任务并退回未解锁（级别 0），继续等待；本进程不再升级 |
 | `quit` / `退出` / EOF | 保存并关闭，保留待确认节点 |
 | Ctrl+C | 安全关闭；未完成执行保留为恢复/不确定状态，不自动重试 |
 
-每个新进程从 L0（未解锁）开始，`--level`/`--profile` 不预先授予会话权限（v1.1 起 L0 已并入 L1 基础侦察：被动采集 + 隐蔽端口扫描，一次确认；`--profile passive` 为 `stealth` 的兼容别名）。L1 需一次确认；L2 依次输入 `CONFIRM 2`、目标精确串、`I UNDERSTAND AND AUTHORIZE`，并逐动作确认。L3（`--profile l3` / `--level 3`）沿用 L2 门控强度（确认码为 `CONFIRM 3`），在「不影响目标正常活动」的绝对底线上运行自适应低扰动主动侦察（扰动控制器退避/熔断，tier1 手段 SYN/UDP/-sV 需逐项确认）。重启后重新确认。`--batch`/MCP 永久禁止 L2/L3；非 TTY 默认不代填 L2/L3 确认，授权自动化级联必须显式指定 `--auto-confirm`。该选项不替会话填写确认码。`--resume` 必须与 `--session` 搭配，会话不能与 `--mcp` 搭配。
+每个新进程从未解锁状态（级别 0）开始，`--level`/`--profile` 不预先授予会话权限（v1.1 起 L0 已并入 L1 基础侦察：被动采集 + 隐蔽端口扫描，一次确认；`--profile passive` 为 `stealth` 的兼容别名）。L1 需一次确认；L2 依次输入 `CONFIRM 2`、目标精确串、`I UNDERSTAND AND AUTHORIZE`，并逐动作确认。L3（`--profile l3` / `--level 3`）沿用 L2 门控强度（确认码为 `CONFIRM 3`），在「不影响目标正常活动」的绝对底线上运行自适应低扰动主动侦察（扰动控制器退避/熔断，tier1 手段 SYN/UDP/-sV 需逐项确认）。重启后重新确认。`--batch`/MCP 永久禁止 L2/L3；非 TTY 默认不代填 L2/L3 确认，授权自动化级联必须显式指定 `--auto-confirm`。该选项不替会话填写确认码。`--resume` 必须与 `--session` 搭配，会话不能与 `--mcp` 搭配。
 
-情报扩容（L0 被动，`config.yaml` 配置 Key 即启用，未配置的通道在报告中声明「未启用」）：测绘引擎聚合（FOFA/Quake/ZoomEye/Shodan/Censys/BinaryEdge/Hunter/Netlas/VirusTotal/SecurityTrails）、组织与人员情报（邮箱/ICP 可插拔源/ASN/企业关联插槽）、代码仓库泄漏（GitHub/Gitee，疑似密钥脱敏输出）、搜索引擎 dorking（DuckDuckGo/百度后端链）。详见 `安全策略总览.md` §2.4 与 `docs/扫描能力实现细节.md`。
+级联扫描（v1.2 起）默认采用**多 agent 并发编排**（`core/multiagent`）：多个确定性角色 agent 各负责不同主机并行推进——L1 被动段采集器两波并行、端口段/深度指纹/L3 主机链按 agent 池跨主机并行（默认 2 并发，`--agents 1..4` 可调）；同一主机始终严格串行（工具粒度主机闸门 + 每主机共享熔断控制器，限速/熔断/低扰动 HARD 语义不变）。`--serial` 回退 v1.1 单 agent 串行路径；`config.yaml` 可用 `MULTI_AGENT_ENABLED: false` 全局关闭。
+
+## Web 控制台
+
+```powershell
+recon-agent --web [--web-port 8600]        # 已 pip install 时
+python -m cli.main --web                   # 源码目录直接启动（未安装包时，须在项目根目录）
+```
+
+启动时会**自动打开浏览器**（`--no-web-open` 关闭）；端口被占用时显式报错提示换 `--web-port`。
+
+终端会打印形如 `http://127.0.0.1:8600/?token=<随机令牌>` 的访问地址，浏览器打开即用（令牌也可在页面中手动输入）。极简科技风单页应用（原生 JS，无构建/无 CDN，离线可用），11 个面板覆盖全部功能：总览、级联扫描（实时控制台 + 门控确认弹窗）、快速 L1 流水线、LLM 会话聊天台、报告中心（md/json/csv 查看 + 双报告增量对比）、工具目录、审计日志（尾部 + 哈希链校验）、环境自检、痕迹清理（破坏性范围双重确认）、配置管理（config.yaml 原文编辑 + pydantic 校验 + 密钥脱敏）、MCP 接入信息。
+
+安全边界（HARD）：仅绑定 `127.0.0.1`；每进程随机令牌，全部 API/WebSocket 校验（`X-Recon-Token` 头或 `?token=`），无令牌一律 401/拒连；任何响应中密钥一律脱敏；L2/L3 的三级确认码与逐项确认由操作者在浏览器弹窗**逐字输入**（非自动代填），门控语义与 CLI 完全一致；扫描在服务进程内运行——多 agent 共享限速/主机闸门/熔断状态对并发扫描同样生效（同目标互斥）。清理的 `artifacts/all` 范围需要二次确认，`audit.log` 与 `reports/` 永不可清理。
+
+情报扩容（L1 被动段，`config.yaml` 配置 Key 即启用，未配置的通道在报告中声明「未启用」）：测绘引擎聚合（FOFA/Quake/ZoomEye/Shodan/Censys/BinaryEdge/Hunter/Netlas/VirusTotal/SecurityTrails）、组织与人员情报（邮箱/ICP 可插拔源/ASN/企业关联插槽）、代码仓库泄漏（GitHub/Gitee，疑似密钥脱敏输出）、搜索引擎 dorking（DuckDuckGo/百度后端链）。详见 `安全策略总览.md` §2.4 与 `docs/扫描能力实现细节.md`。
 
 报告始终保存三种格式，`--output-format` 选择控制台展示的文件，`-o` 指定目录。JSON 保存完整状态、工具 data/stdout/stderr、来源及哈希、失败、事件、冲突和执行日志。相同秒生成也不覆盖。模型摘要标为未验证分析；冲突观测保留双方；未完成/降级结果带水印。费用记录已知金额与未知定价调用数，未知价格时不能证明精确费用上限。累计 token 仅用于计量，不再作为任务上限。
 
@@ -243,7 +258,7 @@ CLI --session → TUI / Rich → shared session factory → SessionRuntime
   ask_user/update_plan · assistant <task_complete/> · bounded decisions/actions/steps
   SQLite checkpoints + independently committed usage/execution journal
   dynamic ToolRegistry → code guards + deadlines → evidence/artifacts/reports
-CLI default/cascade → existing deterministic pipeline/scripts
+CLI default/cascade → deterministic pipeline / multi-agent cascade (core/multiagent, --serial fallback)
 MCP → existing external-agent tool bridge (L2 prohibited)
 ```
 

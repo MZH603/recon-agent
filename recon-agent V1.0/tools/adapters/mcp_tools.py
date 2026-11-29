@@ -180,7 +180,8 @@ class MCPToolsTool(BaseTool):
     name = 'mcp_tools'
     description = '发现已配置 MCP 服务的远端工具 Schema 和执行许可（连接器须预先安装）'
     params_model = MCPToolsParams
-    min_level = 0
+    min_level = 1            # v1.2：L0 已并入 L1；仅列已配置 MCP 工具 schema（零目标接触）
+    local_only = True
     deferred = True
 
     def __init__(self, manager):

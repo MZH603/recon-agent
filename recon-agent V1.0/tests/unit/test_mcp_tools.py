@@ -34,7 +34,7 @@ def adapters(tmp_path, **kw):
 def test_discovery_advertises_schema_permissions_and_shared_close(tmp_path):
     async def case():
         (discovery,call),fake=adapters(tmp_path)
-        assert discovery.min_level==0 and call.min_level==2
+        assert discovery.min_level==1 and discovery.local_only and call.min_level==2
         result=await discovery.run(MCPToolsParams(target='example.com',server='browser'))
         assert result.success
         assert result.data['tools'][0]['inputSchema']['required']==['url']

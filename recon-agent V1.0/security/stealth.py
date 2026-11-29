@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import random
+import weakref
 from contextlib import asynccontextmanager
 
 from utils.config import Settings, get_settings
@@ -40,7 +41,7 @@ def enforce_stealth(tool: str, args: list[str], settings: Settings | None = None
 
 def enforce_stealth_level(tool: str, args: list[str], settings: Settings | None = None,
                           level: int = 0, tier1: bool = False) -> tuple[list[str], list[str]]:
-    """级别感知修正：L0-L2 行为与历史逐字节一致；仅 L3+逐项确认的 tier1 放行低强度白名单。
+    """级别感知修正：L1-L2 行为与历史逐字节一致；仅 L3+逐项确认的 tier1 放行低强度白名单。
 
     tier1（HARD 仍强制）：仅 NMAP_ARGS_L3_TIER1 白名单；--version-intensity ≤2；
     --max-rate 任何显式声明被覆盖为 L3_SYNSCAN_MAX_RATE；--max-parallelism 恒为 1；
@@ -90,7 +91,7 @@ def enforce_stealth_level(tool: str, args: list[str], settings: Settings | None 
 
 
 def _enforce_stealth_base(tool: str, args: list[str], s: Settings) -> tuple[list[str], list[str]]:
-    """历史 enforce_stealth 主体（L0-L2 行为逐字节不变）。"""
+    """历史 enforce_stealth 主体（L1-L2 行为逐字节不变）。"""
     corrections: list[str] = []
     if tool != "nmap":
         return args, corrections
@@ -175,16 +176,64 @@ def is_in_scope(candidate: str, main_target: str) -> bool:
     return c == m or c.endswith("." + m)
 
 
+# ---- 每主机请求槽注册表（v1.2 多 agent；按事件循环对象弱引用隔离，loop 结束自动清理）----
+_HOST_REQUEST_SEMS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def host_request_semaphore(host: str, concurrency: int = 1) -> asyncio.Semaphore:
+    """每主机一把请求槽信号量（同一事件循环内所有 agent 共享）。
+
+    实例级 StealthRateLimiter 信号量会把【不同主机】的并发调用错误串行化
+    （同一工具实例被多 agent 同时使用）；host 模式改用每主机槽位：
+    同一主机保持 HARD 并发上限，不同主机互不耦合。
+    """
+    loop = asyncio.get_running_loop()
+    store = _HOST_REQUEST_SEMS.get(loop)
+    if store is None:
+        store = {}
+        _HOST_REQUEST_SEMS[loop] = store
+    key = normalize_host(host).lower().rstrip(".")
+    sem = store.get(key)
+    if sem is None:
+        sem = asyncio.Semaphore(sanitize_concurrency(concurrency))
+        store[key] = sem
+    return sem
+
+
+def reset_host_request_sems() -> None:
+    """清空每主机请求槽注册表（测试隔离用）。"""
+    _HOST_REQUEST_SEMS.clear()
+
+
 class StealthRateLimiter:
-    """限速 + 并发控制（HARD：L1/L2 间隔随机 3-10s、并发 ≤2 默认 1，L0 使用礼貌间隔）。"""
+    """限速 + 并发控制（HARD：L1/L2 间隔随机 3-10s、并发 ≤2 默认 1；被动采集使用礼貌间隔）。
+
+    slot(host=...)（v1.2 多 agent）：改用每主机共享请求槽——同一主机保持并发上限、
+    不同主机互不耦合；host 缺省保持实例级信号量（单 agent 语义逐字节不变）。
+    """
 
     def __init__(self, delay_range: tuple[float, float], concurrency: int = 1) -> None:
         self._delay_range = delay_range
-        self._sem = asyncio.Semaphore(sanitize_concurrency(concurrency))
+        self._concurrency = sanitize_concurrency(concurrency)
+        self._sem = asyncio.Semaphore(self._concurrency)
+
+    def slot(self, host: str | None = None):
+        """每次网络触碰都包在 slot() 中：持锁 + 随机延迟，模拟人类节奏。
+
+        host 提供时走每主机共享槽（多 agent 跨主机并行）；缺省走实例槽（行为不变）。
+        """
+        if host is None:
+            return self._instance_slot()
+        return self._host_slot(host)
 
     @asynccontextmanager
-    async def slot(self):
-        """每次网络触碰都包在 slot() 中：持锁 + 随机延迟，模拟人类节奏。"""
+    async def _instance_slot(self):
         async with self._sem:
+            await asyncio.sleep(random.uniform(*self._delay_range))
+            yield
+
+    @asynccontextmanager
+    async def _host_slot(self, host: str):
+        async with host_request_semaphore(host, self._concurrency):
             await asyncio.sleep(random.uniform(*self._delay_range))
             yield

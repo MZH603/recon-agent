@@ -68,7 +68,8 @@ class SnapshotParams(BaseModel):
 class WorkspaceTool(BaseTool):
     cacheable = False
     deferred = True
-    min_level = 0
+    min_level = 1            # v1.2：L0 已并入 L1；本地工作区工具零目标接触
+    local_only = True
 
     def __init__(self, store, name, description, collection, params_model):
         self.store = store

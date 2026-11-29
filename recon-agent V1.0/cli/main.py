@@ -1,7 +1,7 @@
 """Typer CLI 入口（HARD：授权确认 / 非 TTY 禁 L2 / 保护名单拦截全在代码层）。
 
 三种运行模式：
-- 默认流水线：L0 确定性被动采集，无模型依赖；
+- 默认流水线：L1 确定性被动采集（v1.2：L0 已并入 L1），无模型依赖；
 - --session：LangGraph 持久交互会话（模型不可达暂停，可报告与恢复）；
 - --mcp：MCP stdio 服务器，供 Claude/ZCode 等第三方 AI Agent 自主接入。
 """
@@ -81,6 +81,9 @@ def run(
     mcp_mode: bool = typer.Option(False, "--mcp", help="MCP stdio 服务器模式（供第三方 Agent 接入）"),
     authorized_for: str = typer.Option(None, "--authorized-for", help="MCP 模式授权范围（逗号分隔域名，HARD 必填）"),
     allow_l1: bool = typer.Option(False, "--allow-l1", help="MCP 模式放行 L1（HARD：L2 在 MCP 下永久禁止）"),
+    web_mode: bool = typer.Option(False, "--web", help="本地 Web 控制台（极简科技风；HARD：仅 127.0.0.1 + 随机 token）"),
+    web_port: int = typer.Option(8600, "--web-port", min=1, max=65535, help="Web 控制台端口"),
+    web_open: bool = typer.Option(True, "--web-open/--no-web-open", help="启动后自动打开浏览器"),
     output_format: str = typer.Option("markdown", "--output-format", "--format", help="markdown|json|csv"),
     max_tokens: int = typer.Option(None, "--max-tokens", hidden=True, help="已取消的旧 token 预算参数"),
     context_tokens: int = typer.Option(None, '--context-tokens', min=1, help='当前上下文容量（默认 100000 tokens）'),
@@ -91,6 +94,9 @@ def run(
     note: str = typer.Option("", "--note", help="授权背景说明（写入审计日志）"),
     auto_confirm: bool = typer.Option(False, "--auto-confirm",
                                       help="显式启用 L2 自动门控确认（仅限授权测试目标）"),
+    serial: bool = typer.Option(False, "--serial", help="级联回退单 agent 串行路径（默认多 agent 并发编排）"),
+    agents: int = typer.Option(None, "--agents", min=1, max=4,
+                               help="主机级 agent 并发数（1-4，默认 2；仅级联模式生效）"),
     tools_config: Path = typer.Option(None, '--tools-config', help='自定义工具和外部 MCP 配置 YAML'),
     list_tools: bool = typer.Option(False, '--list-tools', help='离线列出可用工具和最低级别后退出'),
     anon: bool = typer.Option(False, '--anon', help='启用匿名层（经 config.yaml anonymity 出口路由；'
@@ -129,8 +135,9 @@ def run(
     except (ValueError, OSError) as exc:
         err(f'启动配置无效: {exc}')
         raise typer.Exit(2)
-    if (resume and not session) or (mcp_mode and (session or resume or auth)):
-        err("--resume 必须配合 --session；会话与 --mcp 不兼容")
+    if (resume and not session) or (mcp_mode and (session or resume or auth)) \
+            or (web_mode and (session or mcp_mode)):
+        err("--resume 必须配合 --session；会话与 --mcp/--web 不兼容；--mcp 与 --web 不兼容")
         raise typer.Exit(2)
     if ui not in ('auto', 'tui', 'pi', 'rich'):
         err('--ui 必须为 auto|tui|rich（pi 为兼容别名）')
@@ -190,6 +197,11 @@ def run(
 
             roots = [x for x in (authorized_for or "").split(",") if x.strip()]
             return await serve(roots, allow_l1, settings)
+        if web_mode:
+            from server.web_server import serve_web
+
+            return await serve_web(port=web_port, settings=settings,
+                                   open_browser=web_open)
         if not current_target:
             err("缺少目标：请用 -t/--target 指定（MCP 服务器模式请用 --mcp）")
             return 2
@@ -222,11 +234,13 @@ def run(
             )
         if requested >= 1 and not batch:
             # 级联策略（HARD：门控语义不变）：请求高级别时自动执行全部低等级扫描
+            # v1.2：默认多 agent 并发编排（不同主机并行）；--serial 回退串行路径
             from scripts.full_scan import run as full_cascade
 
             return await full_cascade(
                 target=target, authorized=True, level=requested,
-                auto_confirm=auto_confirm, note=note, settings=settings)
+                auto_confirm=auto_confirm, note=note, settings=settings,
+                serial=serial, agents=agents)
         # batch 模式或级别 ≥1：执行 L1 基础侦察流水线（L0 已并入 L1；级别 0 在流水线内拒绝）
         return await pipeline.run_pipeline(
             target=target, settings=settings, batch=batch, is_tty=is_tty,

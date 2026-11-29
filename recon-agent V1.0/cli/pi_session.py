@@ -274,7 +274,7 @@ async def run_pi_session(target, settings, batch, is_tty, requested_level, model
                     Path(output_dir) if output_dir else None)
                 ok(f"报告已生成: {paths['selected']}")
             with capture_logs(bridge):
-                bridge.emit({'type': 'note', 'text': f'会话 ID: {safe_text(identifier)} · 当前 L0，等待任务。'})
+                bridge.emit({'type': 'note', 'text': f'会话 ID: {safe_text(identifier)} · 当前未解锁（级别 0），等待任务。'})
                 bridge.emit({'type': 'note', 'text': '恢复命令: recon-agent --session --resume ' +
                     shlex.quote(safe_text(identifier)) + ' -t ' + shlex.quote(safe_text(target)) + ' --authorized'})
                 bridge.emit({'type': 'note', 'text': '命令: status · report · stop · abort · quit；Shift+Enter 换行'})

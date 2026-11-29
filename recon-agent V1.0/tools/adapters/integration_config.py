@@ -37,7 +37,8 @@ class CustomToolConfig(BaseModel):
     kind: Literal["command", "script", "http", "shell"]
     description: str = ""
     enabled: bool = True
-    min_level: int | None = Field(default=None, ge=0, le=2)
+    # HARD（v1.2）：L0 已并入 L1——自定义工具至少 L1（1=L1/2=L2/L3），禁止配置 0 绕过门控
+    min_level: int | None = Field(default=None, ge=1, le=2)
     input_schema: dict[str, Any] = Field(
         default_factory=lambda: {"type": "object", "properties": {}, "additionalProperties": False}
     )
@@ -54,7 +55,7 @@ class CustomToolConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_definition(self):
-        minimum = {"command": 2, "script": 2, "http": 1, "shell": 0}[self.kind]
+        minimum = {"command": 2, "script": 2, "http": 1, "shell": 1}[self.kind]
         if self.min_level is None:
             self.min_level = minimum
         if self.min_level < minimum:

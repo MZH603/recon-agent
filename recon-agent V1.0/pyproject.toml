@@ -19,6 +19,8 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "bandit>=1.7", "ruff>=0.6"]
 sandbox = ["bandit>=1.7"]
+# Web 控制台（uvicorn/starlette 通常已随 mcp/litellm 传递安装；显式声明保证可复现）
+web = ["uvicorn>=0.31.1", "starlette>=0.27", "httpx>=0.27"]
 
 [project.scripts]
 recon-agent = "cli.main:main"
@@ -46,5 +48,6 @@ select = ["F811"]
 
 [tool.setuptools.package-data]
 core = ["prompt_templates/*.md"]
-tools = ["data/*.txt", "data/*.yaml", "data/skills/*.md"]
+tools = ["data/*.txt", "data/*.yaml", "data/skills/*.md", "data/templates/*.yaml"]
 cli = ["tui/app.mjs", "tui/view.mjs", "tui/layout.mjs", "tui/bridge.mjs", "tui/setup.mjs", "tui/setup-app.mjs", "tui/package.json", "tui/package-lock.json"]
+server = ["web_static/*.html", "web_static/*.css", "web_static/*.js"]

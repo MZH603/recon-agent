@@ -103,7 +103,8 @@ class CaidoTool(BaseTool):
     remote_execution=True
     deferred=True
     cacheable=False
-    min_level=0
+    min_level=1            # v1.2：L0 已并入 L1；本地代理只读查看（零目标接触）
+    local_only=True
 
     def __init__(self,name,config,settings,manager):
         self.name=name;self.config=config;self.settings=settings;self.manager=manager

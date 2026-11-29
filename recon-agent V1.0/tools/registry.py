@@ -1,10 +1,18 @@
-"""工具注册表 + 执行守卫（HARD：Schema 校验→合规→范围→门控→隐蔽修正，五道检查全在代码层）。"""
+"""工具注册表 + 执行守卫（HARD：Schema 校验→合规→范围→门控→隐蔽修正，五道检查全在代码层）。
+
+v1.2 多 agent：execute 尾段增加并发收口——全局 inflight 槽 + 每主机工具粒度闸门
+（security.shared_limits）。并发只来自"不同主机并行"；同一主机任意两个工具调用
+不重叠，目标侧合并速率与单 agent 串行一致。零目标接触工具不占主机闸门。
+"""
 from __future__ import annotations
+
+import asyncio
 
 from pydantic import ValidationError
 
 from gate.scan_gate import ScanGate
 from model.base import NormalizedToolCall
+from security.shared_limits import THIRD_PARTY_ONLY_TOOLS, host_gate
 from security.stealth import allowed_target, is_in_scope
 from tools.base import BaseTool, ToolResult
 from tools.builtin.dns_query import DNSQueryTool
@@ -35,6 +43,8 @@ class ToolRegistry:
         self._tools: dict[str, BaseTool] = {}
         self._selected: set[str] = set()
         self._closed = False
+        self._inflight = asyncio.Semaphore(
+            max(1, int(getattr(settings, "MULTI_AGENT_MAX_INFLIGHT", 4))))
         from tools.runtime.execution_wait import ToolWaiter
         self.waiter = ToolWaiter(settings)
 
@@ -122,7 +132,10 @@ class ToolRegistry:
             # HARD: 范围硬拦截——关联资产仅记录，任何级别都不得主动扫描
             return ToolResult.err(tool.name, "[范围拦截] 目标超出授权范围，仅可记录为范围外候选，禁止扫描")
 
-        if tool.min_level > self._gate.current_level():
+        # local_only（本地会话工具，零目标/零外部接触）：未解锁时仍可用；
+        # 其余工具 HARD：min_level > 当前级别 → 请求门控升级
+        if not getattr(tool, "local_only", False) \
+                and tool.min_level > self._gate.current_level():
             granted = await self._request_upgrade(tool)
             if not granted:
                 return ToolResult.err(
@@ -142,7 +155,15 @@ class ToolRegistry:
                 return ToolResult.err(tool.name, "[门控] 用户未确认该动作，已跳过")
 
         try:
-            result = await self.waiter.run(tool, params, execution_id or call.id, on_progress)
+            if tool.name in THIRD_PARTY_ONLY_TOOLS:
+                # 零目标接触工具（第三方 API/公共解析器）：不占目标主机闸门，仅占全局 inflight
+                async with self._inflight:
+                    result = await self.waiter.run(tool, params, execution_id or call.id, on_progress)
+            else:
+                # HARD：每主机工具粒度串行——不同主机并行；同一主机任意两个工具调用不重叠
+                async with host_gate(params.target):
+                    async with self._inflight:
+                        result = await self.waiter.run(tool, params, execution_id or call.id, on_progress)
             from tools.runtime.result_payload import ResultPayloads
             return ToolResult.model_validate(ResultPayloads(self._settings).prepare(result.model_dump(mode='json'), params.target))
         except Exception as exc:  # noqa: BLE001 —— 任何异常收敛为显式失败（HARD）
@@ -161,7 +182,7 @@ def build_default(settings: Settings, gate: ScanGate, main_target: str, *, sessi
     """构建内置工具及用户显式配置启用的集成工具。"""
     registry = ToolRegistry(settings, gate, main_target)
     registry.register(DNSQueryTool(settings))
-    registry.register(SubdomainEnumTool(settings))  # L0：子域枚举+递归拓线
+    registry.register(SubdomainEnumTool(settings))  # L1：子域枚举+递归拓线
     registry.register(FingerprintTool(settings))
     registry.register(HttpxProbeTool(settings))
     registry.register(NmapTool(settings))
@@ -169,18 +190,18 @@ def build_default(settings: Settings, gate: ScanGate, main_target: str, *, sessi
     registry.register(DirEnumTool(settings))      # L2：三级门控 + 逐项确认
     registry.register(ScriptProbeTool(settings))  # L2：三层沙箱
     registry.register(DeepFingerprintTool(settings))  # L2：WhatWeb 式深度指纹
-    registry.register(TakeoverCheckTool(settings))  # L0：子域接管候选
-    registry.register(WaybackTool(settings))        # L0：历史端点
+    registry.register(TakeoverCheckTool(settings))  # L1：子域接管候选
+    registry.register(WaybackTool(settings))        # L1：历史端点
     registry.register(SystemScanTool(settings))     # L2：系统安全工具网关
-    registry.register(DataSourceQueryTool(settings))  # L0：外部威胁情报数据源聚合查询
+    registry.register(DataSourceQueryTool(settings))  # L1：外部威胁情报数据源聚合查询
     registry.register(WebCrawlerTool(settings))     # L2：Headless Chrome 爬虫
-    # ---- 情报扩容（L0 被动：第三方平台，零目标基础设施接触）----
+    # ---- 情报扩容（L1 被动段：第三方平台，零目标基础设施接触）----
     from tools.builtin.code_leak_search import CodeLeakSearchTool
     from tools.builtin.org_intel import OrgIntelTool
     from tools.builtin.dork_search import DorkSearchTool
-    registry.register(CodeLeakSearchTool(settings))  # L0：GitHub/Gitee 代码泄漏（脱敏）
-    registry.register(OrgIntelTool(settings))        # L0：邮箱/ICP/ASN/企业关联
-    registry.register(DorkSearchTool(settings))      # L0：搜索引擎 dorking
+    registry.register(CodeLeakSearchTool(settings))  # L1：GitHub/Gitee 代码泄漏（脱敏）
+    registry.register(OrgIntelTool(settings))        # L1：邮箱/ICP/ASN/企业关联
+    registry.register(DorkSearchTool(settings))      # L1：搜索引擎 dorking
     # ---- L3：自适应低扰动主动侦察（min_level=3，三级门控 + 逐项确认）----
     from tools.builtin.nmap_tool import NmapL3Tool
     from tools.builtin.dns_enum import DnsEnumTool
@@ -208,6 +229,9 @@ def build_default(settings: Settings, gate: ScanGate, main_target: str, *, sessi
     registry.register(TopologyTraceTool(settings))  # L3：路由追踪（tracert/traceroute/tracepath）
     registry.register(ParamMiningTool(settings))    # L3：arjun 式参数挖掘（反射+差分）
     registry.register(SurfaceCheckTool(settings))   # L3：初步脆弱面（安全头/TLS/CORS，单请求级）
+    # ---- L2：模板化验证（v1.2 补齐 docs/architecture.md 宣称的模板验证引擎）----
+    from tools.builtin.template_verify import TemplateVerifyTool
+    registry.register(TemplateVerifyTool(settings))  # L2：单请求只读模板匹配（status/word/regex）
     from tools.builtin.api_recon import ApiReconTool
     from tools.adapters.custom import build_custom_tools
     from tools.adapters.mcp_tools import build_mcp_tools

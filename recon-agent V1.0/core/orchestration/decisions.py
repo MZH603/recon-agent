@@ -136,10 +136,14 @@ class DecisionNodes:
             result = ToolResult.err(call['name'], error).model_dump()
             return {**self._consume(state, result), **self._pause_update(kind, error + ' Choose a safe next step.', options=['Continue', 'Stop'])}
         tool = self.registry.get(call['name'])
-        mode = ('l2_unlock' if tool.min_level == 2 and
-                (self.gate.current_level() < 2 or not self.gate.verify_signature()) else
-                'l2_action' if tool.min_level == 2 else
-                'l1' if tool.min_level == 1 and self.gate.current_level() < 1 else 'none')
+        if getattr(tool, 'local_only', False):
+            # 本地会话工具（零目标/零外部接触）：无需授权，直接执行（与 registry 守卫同语义）
+            mode = 'none'
+        else:
+            mode = ('l2_unlock' if tool.min_level == 2 and
+                    (self.gate.current_level() < 2 or not self.gate.verify_signature()) else
+                    'l2_action' if tool.min_level == 2 else
+                    'l1' if tool.min_level == 1 and self.gate.current_level() < 1 else 'none')
         return {'route': 'authorize', 'auth_mode': mode, 'auth_process': self.process_id,
                 'schema_attempts': 0, 'pending': None}
 

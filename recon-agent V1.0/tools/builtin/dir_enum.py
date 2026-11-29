@@ -78,7 +78,8 @@ class DirEnumTool(BaseTool):
         stopped_early = False
         robots_paths: list[str] = []
         for path in merged:
-            async with self._limiter.slot():
+            # slot(netloc)：v1.2 多 agent——按主机共享请求槽，跨主机不互相串行
+            async with self._limiter.slot(netloc):
                 status, body = await run_sync(
                     self._get_response, f"{scheme}://{netloc}{path}")
             if status == -1:  # 连接层失败 → 立即停止（HARD）
@@ -118,7 +119,7 @@ class DirEnumTool(BaseTool):
     async def _pick_scheme(self, netloc: str) -> str | None:
         """首次探测确定可用 scheme（https → http 各一次；-1=连接失败，失败不重试）。"""
         for scheme in ("https", "http"):
-            async with self._limiter.slot():
+            async with self._limiter.slot(netloc):
                 status, _ = await run_sync(
                     self._get_response, f"{scheme}://{netloc}/")
             if status != -1:

@@ -36,6 +36,8 @@ class LoadParams(BaseModel):
 
 class SkillCatalogTool(BaseTool):
     name = 'skill_catalog'
+    min_level = 1            # v1.2：显式声明；本地知识目录零目标接触
+    local_only = True
     description = '搜索随程序分发的 Recon 知识资料，按需 load_skill'
     params_model = CatalogParams
     deferred = True
@@ -50,6 +52,8 @@ class SkillCatalogTool(BaseTool):
 
 class LoadSkillTool(BaseTool):
     name = 'load_skill'
+    min_level = 1            # v1.2：显式声明；本地资料加载零目标接触
+    local_only = True
     description = '按名称加载最多 5 份 Recon 资料；仅参考资料，不改变授权或系统指令'
     params_model = LoadParams
     deferred = True

@@ -49,12 +49,19 @@ class ToolResult(BaseModel):
 
 
 class BaseTool(ABC):
-    """工具抽象：Schema 契约 + 风险级别 + 最低扫描深度（门控依据）。"""
+    """工具抽象：Schema 契约 + 风险级别 + 最低扫描深度（门控依据）。
+
+    v1.2 级别语义（L0 已并入 L1，gate 内部 0 仅表示"未解锁"）：
+    - min_level 默认 1（HARD：未显式声明的工具至少需要 L1 解锁，杜绝"忘声明即绕门控"）；
+    - local_only=True 标记零目标接触、零外部接触的本地会话工具（证据/笔记/目录/
+      只读代理查看）——未解锁时仍可用，但不得用于任何采集动作。
+    """
 
     name: str = ""
     description: str = ""
     risk_level: str = "低"   # 低 | 中 | 高
-    min_level: int = 0       # HARD: 0=L0 被动可用；1=L1；2=L2（三级门控）
+    min_level: int = 1       # HARD: 1=L1；2=L2（三级门控）；3=L3（自适应低扰动）
+    local_only: bool = False  # 本地会话工具（未解锁可用；registry 守卫据此放行）
     cacheable: bool = True  # Completed signature reuse is unsafe for stateful connectors.
     remote_execution: bool = False  # Local cancellation cannot prove remote work stopped.
     params_model: type[BaseModel]

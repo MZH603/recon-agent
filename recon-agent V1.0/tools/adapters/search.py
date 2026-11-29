@@ -120,7 +120,7 @@ class SearchTool(BaseTool):
     remote_execution=True
     deferred=True
     cacheable=False
-    min_level=0
+    min_level=1             # v1.2：L0 已并入 L1；第三方搜索 API 需 L1 解锁
 
     def __init__(self,config,settings,contents=False):
         self.config=config;self.settings=settings;self.contents=contents

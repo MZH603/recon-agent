@@ -45,7 +45,7 @@ class ReconData:
     workspace_notes: list[dict] = field(default_factory=list)
     threat_models: list[dict] = field(default_factory=list)
     cves: list[dict] = field(default_factory=list)
-    # ---- 情报扩容（L0 被动，第三方平台；collectors/intel_expander.py 填充）----
+    # ---- 情报扩容（L1 被动段，第三方平台；collectors/intel_expander.py 填充）----
     mapping_assets: list[dict] = field(default_factory=list)  # 测绘引擎资产
     org_info: dict = field(default_factory=dict)              # 邮箱/ICP/ASN/企业
     code_leaks: list[dict] = field(default_factory=list)      # 代码泄漏（密钥已脱敏）
@@ -302,11 +302,11 @@ def _l3_results_section(data: ReconData) -> list[str]:
 
 
 def _intel_expansion_section(data: ReconData) -> list[str]:
-    """情报扩容章节（L0 第三方平台）：测绘引擎/组织人员/代码泄漏/dorking。
+    """情报扩容章节（L1 被动段第三方平台）：测绘引擎/组织人员/代码泄漏/dorking。
 
     未启用的通道显式声明原因（未配置 Key），不静默留空（HARD：不编造）。
     """
-    lines: list[str] = ["## 4b. 情报扩容（外部平台，L0 被动）", ""]
+    lines: list[str] = ["## 4b. 情报扩容（外部平台，被动段）", ""]
 
     lines += ["### 测绘引擎资产面", ""]
     if data.mapping_assets:
@@ -396,12 +396,16 @@ def save_report(
     out_dir: Path | None = None,
     filename_suffix: str = "",
 ) -> dict[str, Path]:
-    """保存 Markdown + JSON（始终）与 CSV 资产清单，返回路径表（跨平台 pathlib）。"""
+    """保存 Markdown + JSON（始终）与 CSV 资产清单，返回路径表（跨平台 pathlib）。
+
+    v1.2 多 agent：时间戳含毫秒——同一秒内同目标并发完成不再互相覆盖。
+    """
     out_dir = out_dir or get_output_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
+    millis = f"{(time.time_ns() // 1_000_000) % 1000:03d}"
     safe_target = "".join(c if c.isalnum() else "_" for c in data.target)
-    base = out_dir / f"recon_{safe_target}_{stamp}"
+    base = out_dir / f"recon_{safe_target}_{stamp}{millis}"
 
     if filename_suffix:
         base = base.with_name(base.name + "_" + filename_suffix)

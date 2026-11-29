@@ -23,7 +23,8 @@ class EvidenceSearchTool(BaseTool):
     cacheable=False
     name='evidence_search'
     description='搜索当前授权目标的本地证据元数据'
-    min_level=0
+    min_level=1          # v1.2：L0 已并入 L1；本地证据工具零目标接触
+    local_only=True
     params_model=EvidenceSearchParams
     def __init__(self,settings): self.store=evidence_store_for(settings)
     async def run(self,params):
@@ -36,7 +37,8 @@ class EvidenceSearchTool(BaseTool):
 class EvidenceGetTool(BaseTool):
     name='evidence_get'
     description='按证据 ID 读取当前目标的本地原始记录（有字节上限）'
-    min_level=0
+    min_level=1
+    local_only=True
     params_model=EvidenceGetParams
     def __init__(self,settings): self.store=evidence_store_for(settings)
     async def run(self,params):
@@ -69,7 +71,8 @@ class ArtifactReadParams(BaseModel):
 class ArtifactReadTool(BaseTool):
     name='artifact_read'
     description='按产物 ID 和字节偏移分页读取当前目标完整工具结果'
-    min_level=0
+    min_level=1
+    local_only=True
     cacheable=False
     params_model=ArtifactReadParams
     def __init__(self,settings):

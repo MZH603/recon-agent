@@ -57,6 +57,8 @@ class ScanGate:
         self.confirm_log: list[dict] = []
         self.sig_path: Path | None = None
         self.downgrade_notice = ""
+        # v1.2 多 agent：并发 worker 的确认提示统一走 _ask，持锁串行防交错
+        self._prompt_lock = asyncio.Lock()
         # HARD: 非交互场景请求 L2/L3 → 自动降级 L1 并报备
         if requested_level >= 2 and (batch_mode or not is_tty):
             self._level = 1
@@ -290,7 +292,9 @@ class ScanGate:
         audit("gate_confirm", {"kind": kind, "target": self.target})
 
     async def _ask(self, prompt: str) -> str:
-        return await self._prompt_fn(prompt)
+        """交互确认串行化（v1.2 多 agent）：并发 worker 的逐项确认提示不交错。"""
+        async with self._prompt_lock:
+            return await self._prompt_fn(prompt)
 
     @staticmethod
     async def _interactive_prompt(prompt: str) -> str:

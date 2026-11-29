@@ -1,4 +1,4 @@
-"""流水线情报增强编排：Wayback 历史端点 + 子域接管候选检测（全部 L0 只读）。"""
+"""流水线情报增强编排：Wayback 历史端点 + 子域接管候选检测（L1 被动段只读）。"""
 from __future__ import annotations
 
 from output.report import ReconData

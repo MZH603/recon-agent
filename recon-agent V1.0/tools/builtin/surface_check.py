@@ -22,7 +22,8 @@ from platforms.sync_worker import run_sync
 
 from pydantic import BaseModel, Field
 
-from security.disturbance import DisturbanceController, DisturbanceSuspendedError
+from security.disturbance import DisturbanceSuspendedError
+from security.shared_limits import get_shared_controller
 from tools.base import BaseTool, ToolResult
 from tools.builtin.fingerprint import split_target
 from tools.builtin.webfetch import http_get
@@ -138,7 +139,7 @@ class SurfaceCheckTool(BaseTool):
         assert isinstance(params, SurfaceCheckParams)
         host, port, _ = split_target(params.target)
         netloc = f"{host}:{port}" if port else host
-        self._disturb = DisturbanceController(host, self._settings)
+        self._disturb = get_shared_controller(host, self._settings)  # v1.2 多 agent：共享熔断状态
 
         scheme = "https" if (port == 443 or not port) else "http"
         notes: list[str] = []

@@ -1,4 +1,4 @@
-"""统一报告构建器（HARD：L0 流水线与 L2 扫描共用同一渲染规范，禁止旁路格式）。
+"""统一报告构建器（HARD：L1 流水线与 L2 扫描共用同一渲染规范，禁止旁路格式）。
 
 用法：Builder 逐个注入工具结果 → build_markdown() 得到标准格式报告。
 """
@@ -10,7 +10,7 @@ from tools.base import ToolResult
 
 
 class ReportBuilder:
-    """把任意执行路径（L0 流水线 / L2 编排 / MCP）的工具结果装配成标准报告。"""
+    """把任意执行路径（L1 流水线 / L2 编排 / MCP）的工具结果装配成标准报告。"""
 
     def __init__(self, target: str, scan_level: int = 0, strategy_note: str = "") -> None:
         self.data = ReconData(target=target, scan_level=scan_level,

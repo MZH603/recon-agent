@@ -1,0 +1,13 @@
+id: swagger-ui-exposure
+name: Swagger UI 未授权暴露（候选）
+severity: medium
+method: GET
+path: /swagger-ui.html
+description: 单次 GET /swagger-ui.html；status 200 且页面含 swagger 特征即判候选
+matchers:
+  - type: status
+    status: 200
+  - type: word
+    part: body
+    words: ["swagger", "openapi"]
+    condition: or

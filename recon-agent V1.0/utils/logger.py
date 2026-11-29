@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -14,6 +15,35 @@ _stderr_mode = False
 _console: Console | None = None
 
 _AUDIT_PATH = get_config_dir() / "audit.log"
+
+# v1.2 多 agent：读尾-计算-追加整体持进程锁，防哈希链在并发写时分叉；
+# OS 文件锁（best-effort）进一步保证多进程并发下链连续。
+_AUDIT_LOCK = threading.Lock()
+
+# 日志订阅（v1.2 Web 控制台）：info/ok/warn/err/section 除终端打印外同步广播。
+# 订阅回调必须快速非阻塞（Web 端入队即返回）；回调异常不影响终端输出。
+_SUBSCRIBERS: list = []
+
+
+def subscribe(fn) -> callable:
+    """订阅控制台日志流 fn(level, text)；返回退订函数。"""
+    _SUBSCRIBERS.append(fn)
+
+    def _unsubscribe() -> None:
+        try:
+            _SUBSCRIBERS.remove(fn)
+        except ValueError:
+            pass
+
+    return _unsubscribe
+
+
+def _emit_sub(level: str, text: str) -> None:
+    for fn in list(_SUBSCRIBERS):
+        try:
+            fn(level, text)
+        except Exception:  # noqa: BLE001 —— 订阅方故障不影响主输出（HARD）
+            pass
 
 
 def set_stderr_mode() -> None:
@@ -49,22 +79,85 @@ def _chain_head() -> str:
         return ""
 
 
+def _os_lock(f) -> None:
+    """尽力获取跨进程文件锁（POSIX flock / Win msvcrt）；不支持或失败时仅进程内锁生效。
+
+    Windows 语义：锁定自当前位置起 1 字节（加锁/解锁必须同位置，见 _os_unlock）。
+    链尾读取必须走同一句柄（_chain_head_from）——跨句柄读锁区在 Windows 会报错。
+    """
+    try:
+        import fcntl
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        return
+    except ImportError:
+        pass
+    try:
+        import msvcrt
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
+    except (ImportError, OSError):
+        pass  # 降级：进程内锁已足够单进程多 agent 场景
+
+
+def _os_unlock(f) -> None:
+    try:
+        import fcntl
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        return
+    except ImportError:
+        pass
+    try:
+        import msvcrt
+        f.seek(0)  # 与加锁位置对齐（msvcrt 解锁按当前位置起算）
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    except (ImportError, OSError):
+        pass
+
+
+def _chain_head_from(f) -> str:
+    """从已打开句柄读文件尾哈希（与写同句柄，避免与 OS 文件锁互斥）。"""
+    try:
+        f.seek(0, 2)
+        end = f.tell()
+        f.seek(max(0, end - 4096))
+        tail = f.read()
+        if isinstance(tail, bytes):  # 兼容二进制句柄（正常路径为 "a+" 文本句柄）
+            tail = tail.decode("utf-8", errors="replace")
+        lines = [line for line in tail.splitlines() if line.strip()]
+        if not lines:
+            return ""
+        return str(json.loads(lines[-1]).get("hash", ""))
+    except (OSError, json.JSONDecodeError, ValueError):
+        return ""
+
+
 def audit(event: str, payload: dict | None = None) -> None:
-    """审计日志（JSONL + 哈希链，HARD：防篡改可验证；失败时提示但不静默吞掉）。"""
-    record = {
-        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "event": event,
-        "payload": payload or {},
-        "prev": _chain_head(),
-    }
-    digest = hashlib.sha256(
-        json.dumps(record, sort_keys=True, ensure_ascii=False).encode("utf-8")
-    ).hexdigest()
-    record["hash"] = digest
+    """审计日志（JSONL + 哈希链，HARD：防篡改可验证；失败时提示但不静默吞掉）。
+
+    v1.2 多 agent：读尾→计算→追加整体持进程锁 + best-effort OS 文件锁
+    （同一句柄内完成，Windows 字节锁不会阻塞自身读尾），并发写下哈希链不断裂。
+    """
     try:
         _AUDIT_PATH.parent.mkdir(parents=True, exist_ok=True)
-        with open(_AUDIT_PATH, "a", encoding="utf-8", newline="") as f:
-            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        with _AUDIT_LOCK:
+            # "a+"（读+追加）：链尾读取与追加共用同一句柄；写恒在 EOF（append 语义）
+            with open(_AUDIT_PATH, "a+", encoding="utf-8", newline="") as f:
+                _os_lock(f)
+                try:
+                    record = {
+                        "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                        "event": event,
+                        "payload": payload or {},
+                        "prev": _chain_head_from(f),
+                    }
+                    digest = hashlib.sha256(
+                        json.dumps(record, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                    ).hexdigest()
+                    record["hash"] = digest
+                    f.write(json.dumps(record, ensure_ascii=False) + "\n")  # append 模式恒写 EOF
+                    f.flush()
+                finally:
+                    _os_unlock(f)
     except OSError as exc:
         warn(f"审计日志写入失败（{exc}），事件: {event}")
 
@@ -115,26 +208,31 @@ def console() -> Console:
 
 def info(msg: str) -> None:
     """普通进度：[*] 前缀。"""
+    _emit_sub("info", msg)
     console().print(f"[*] {msg}")
 
 
 def ok(msg: str) -> None:
     """成功发现：[+] 前缀。"""
+    _emit_sub("ok", msg)
     console().print(f"[green][+][/green] {msg}")
 
 
 def warn(msg: str) -> None:
     """警告/门控提示：[!] 前缀。"""
+    _emit_sub("warn", msg)
     console().print(f"[yellow][!][/yellow] {msg}")
 
 
 def err(msg: str) -> None:
     """失败/降级：[-] 前缀。"""
+    _emit_sub("err", msg)
     console().print(f"[red][-][/red] {msg}")
 
 
 def section(title: str) -> None:
     """输出分节标题线。"""
+    _emit_sub("section", title)
     console().rule(title)
 
 

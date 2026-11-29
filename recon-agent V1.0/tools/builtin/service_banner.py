@@ -14,7 +14,8 @@ import socket
 
 from pydantic import BaseModel, Field
 
-from security.disturbance import DisturbanceController, DisturbanceSuspendedError
+from security.disturbance import DisturbanceSuspendedError
+from security.shared_limits import get_shared_controller
 from tools.base import BaseTool, ToolResult
 from utils.config import Settings, get_settings
 
@@ -75,7 +76,7 @@ class ServiceBannerTool(BaseTool):
 
     async def run(self, params: BaseModel) -> ToolResult:
         assert isinstance(params, ServiceBannerParams)
-        self._disturb = DisturbanceController(params.target, self._settings)
+        self._disturb = get_shared_controller(params.target, self._settings)  # v1.2 多 agent：共享熔断状态
         results: list[dict] = []
         notes: list[str] = []
         try:

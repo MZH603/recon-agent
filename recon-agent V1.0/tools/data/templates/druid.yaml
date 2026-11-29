@@ -1,0 +1,13 @@
+id: druid-console-exposure
+name: Druid 监控控制台未授权暴露（候选）
+severity: high
+method: GET
+path: /druid/index.html
+description: 单次 GET /druid/index.html；status 200 且返回体含 Druid 监控特征即判候选
+matchers:
+  - type: status
+    status: 200
+  - type: word
+    part: body
+    words: ["druid", "Druid Stat Index"]
+    condition: or

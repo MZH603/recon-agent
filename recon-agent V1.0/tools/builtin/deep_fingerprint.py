@@ -127,8 +127,11 @@ class DeepFingerprintTool(BaseTool):
                           confidence=confidence)
 
     async def _get(self, url: str) -> str:
-        """单次只读 GET（带限速）；任何失败返回空串（不重试，HARD）。"""
-        async with self._limiter.slot():
+        """单次只读 GET（带限速）；任何失败返回空串（不重试，HARD）。
+
+        slot(url)：v1.2 多 agent——按主机共享请求槽，不同主机可并行、同主机仍串行。
+        """
+        async with self._limiter.slot(url):
             try:
                 return await run_sync(self._sync_get, url)
             except (OSError, ValueError):

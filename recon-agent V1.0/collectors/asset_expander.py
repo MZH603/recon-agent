@@ -1,4 +1,4 @@
-"""被动资产拓线（L0：CRT.sh 子域 / WHOIS / IP 解析；关联资产只记录为范围外候选，绝不扫描）。"""
+"""被动资产拓线（L1 被动段：CRT.sh 子域 / WHOIS / IP 解析；关联资产只记录为范围外候选，绝不扫描）。"""
 from __future__ import annotations
 
 import asyncio

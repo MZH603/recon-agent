@@ -39,7 +39,7 @@ def test_idle_startup_never_constructs_model(tmp_path, monkeypatch, capsys):
         raise AssertionError('idle startup constructed model')
     assert run(tmp_path, monkeypatch, ['status', 'quit'], forbidden, session_id='idle') == 0
     captured = capsys.readouterr()
-    assert 'L0' in captured.out + captured.err
+    assert '未解锁' in captured.out + captured.err  # v1.2：文案去 L0 级别化
     assert run(tmp_path, monkeypatch, ['quit'], forbidden, resume_id='idle') == 0
 
 

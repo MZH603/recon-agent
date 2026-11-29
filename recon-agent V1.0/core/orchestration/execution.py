@@ -17,8 +17,10 @@ class ExecutionNodes:
             return {**self._consume(state, ToolResult.err(call['name'], error).model_dump()),
                     **self._pause_update(kind, error)}
         tool = self.registry.get(call['name'])
+        # local_only（本地会话工具）：与 registry 守卫同语义，未解锁仍可执行
         if state.get('auth_process') != self.process_id or self._permit != call['execution_id'] or (
-                tool.min_level > self.gate.current_level()) or (tool.min_level == 2 and not self.gate.verify_signature()):
+                not getattr(tool, 'local_only', False) and tool.min_level > self.gate.current_level()) or (
+                tool.min_level == 2 and not self.gate.verify_signature()):
             return {'route': 'validate'}
         arguments = params.model_dump(mode='json')
         previous = await self.store.lookup(self.session_id, call['execution_id'], call['name'], arguments, state.get('task_id', ''),

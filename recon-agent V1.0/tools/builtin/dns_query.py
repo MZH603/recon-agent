@@ -42,7 +42,7 @@ class DNSQueryTool(BaseTool):
     def __init__(self, settings: Settings | None = None, delay_range: tuple[float, float] | None = None) -> None:
         self._settings = settings or get_settings()
         self._limiter = StealthRateLimiter(
-            delay_range or self._settings.L0_DELAY_RANGE, self._settings.MAX_CONCURRENCY
+            delay_range or self._settings.PASSIVE_DELAY_RANGE, self._settings.MAX_CONCURRENCY
         )
 
     async def run(self, params: BaseModel) -> ToolResult:

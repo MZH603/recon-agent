@@ -68,7 +68,7 @@ class Settings(BaseModel):
     MAX_CONCURRENCY: int = 1               # 默认并发
     MAX_CONCURRENCY_HARD: int = 2          # 绝对上限，超限自动修正
     REQUEST_DELAY_RANGE: tuple[float, float] = (3.0, 10.0)   # L1/L2 请求间隔（秒，随机）
-    L0_DELAY_RANGE: tuple[float, float] = (1.0, 2.5)         # L0 被动请求礼貌间隔
+    PASSIVE_DELAY_RANGE: tuple[float, float] = (1.0, 2.5)    # 被动采集礼貌间隔（v1.2 自 L0_DELAY_RANGE 改名：L0 已并入 L1）
     CONNECT_TIMEOUT: int = 10
     MAX_RETRIES: int = 0                   # HARD: 主动探测失败不重试
     # HARD 绝对红线：政府/军事域名（含中国 .gov.cn/.mil.cn，后缀匹配已验证覆盖）
@@ -124,6 +124,18 @@ class Settings(BaseModel):
     TRACEROUTE_MAX_HOPS: int = 15         # HARD: 拓扑追踪最大跳数（-h/-m）
     TRACEROUTE_HOST_CAP: int = 8          # HARD: 拓扑追踪主机数上限
     PARAM_PROBE_L3_CAP: int = 80          # HARD: 参数挖掘请求预算（含基线）
+
+    # ---- 多 Agent 并发编排（v1.2，HARD：只放宽"不同主机并行"，不放宽任何单主机约束）----
+    # 主机级并行：不同主机由不同 agent 并行推进；同一主机严格串行
+    # （tools/registry 工具粒度主机闸门 security.shared_limits.host_gate）。
+    # 每主机限速/熔断/低扰动红线全部保持；熔断状态为每主机共享实例（跨 agent 可见）。
+    MULTI_AGENT_ENABLED: bool = True      # 默认启用多 agent 编排；--serial 回退单 agent 串行路径
+    AGENT_POOL_DEFAULT: int = 2           # 主机级 agent 池默认并发
+    AGENT_POOL_HARD: int = 4              # 主机级 agent 池绝对上限（= L3_CONCURRENCY_HARD）
+    MULTI_AGENT_MAX_INFLIGHT: int = 4     # HARD: 全局同时在飞工具调用上限（含豁免工具）
+
+    # ---- Web 控制台扩展（v1.2）----
+    NOTIFY_WEBHOOK_URL: str = ""          # 任务完成/监控 diff 的 webhook 通知（空=关闭）
 
     # ---- Token / 上下文 ----
     CONTEXT_BUDGET: int = Field(default=100_000, gt=0)

@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>recon-agent · 控制台</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar">
+    <div class="brand"><span class="brand-mark"></span>recon-agent<span class="brand-sub">CONSOLE</span></div>
+    <nav id="nav">
+      <a href="#/overview" data-nav="overview">总览</a>
+      <a href="#/scan" data-nav="scan">级联扫描</a>
+      <a href="#/pipeline" data-nav="pipeline">快速 L1</a>
+      <a href="#/orchestrate" data-nav="orchestrate">编排扫描</a>
+      <a href="#/console" data-nav="console">工具调用台</a>
+      <a href="#/session" data-nav="session">LLM 会话</a>
+      <a href="#/reports" data-nav="reports">报告中心</a>
+      <a href="#/assets" data-nav="assets">资产库</a>
+      <a href="#/monitors" data-nav="monitors">监控任务</a>
+      <a href="#/tools" data-nav="tools">工具目录</a>
+      <a href="#/audit" data-nav="audit">审计日志</a>
+      <a href="#/doctor" data-nav="doctor">环境自检</a>
+      <a href="#/cleanup" data-nav="cleanup">痕迹清理</a>
+      <a href="#/model" data-nav="model">模型接入</a>
+      <a href="#/intel" data-nav="intel">情报源</a>
+      <a href="#/config" data-nav="config">配置管理</a>
+      <a href="#/mcp" data-nav="mcp">MCP 接入</a>
+    </nav>
+    <div class="sidebar-foot">
+      <div class="ws-row"><span id="ws-dot" class="dot dot-off"></span><span id="ws-label">连接断开</span></div>
+      <div class="foot-note">127.0.0.1 · token 会话</div>
+    </div>
+  </aside>
+
+  <main id="main">
+    <header id="topbar">
+      <h1 id="panel-title">总览</h1>
+      <div id="topbar-right"><span id="gate-badge" class="badge">就绪</span></div>
+    </header>
+
+    <div id="panels">
+
+      <!-- 总览 -->
+      <section class="panel" data-panel="overview">
+        <div class="card-grid">
+          <div class="stat-card"><div class="stat-label">版本</div><div class="stat-value" id="ov-version">—</div></div>
+          <div class="stat-card"><div class="stat-label">运行时长</div><div class="stat-value" id="ov-uptime">—</div></div>
+          <div class="stat-card"><div class="stat-label">审计哈希链</div><div class="stat-value" id="ov-audit">—</div><div class="stat-sub" id="ov-audit-sub"></div></div>
+          <div class="stat-card"><div class="stat-label">报告总数</div><div class="stat-value" id="ov-reports">—</div></div>
+        </div>
+        <div class="card"><h2>资产趋势（最近报告 · 子域/端口/指纹/风险路径）</h2><div id="ov-chart"></div></div>
+        <div class="row-grid">
+          <div class="card"><h2>生效参数（HARD 摘要）</h2><div id="ov-settings" class="kv-grid"></div></div>
+          <div class="card"><h2>进行中的扫描</h2><div id="ov-scans" class="empty">暂无</div>
+            <h2>活动会话</h2><div id="ov-sessions" class="empty">暂无</div></div>
+        </div>
+      </section>
+
+      <!-- 级联扫描 -->
+      <section class="panel" data-panel="scan">
+        <div class="card">
+          <h2>启动级联扫描（L1→L2→L3 · 多 agent 并发）</h2>
+          <form id="scan-form" class="form-grid">
+            <label>目标 <input name="target" placeholder="example.com" required></label>
+            <label>级别 <select name="level">
+              <option value="1">L1 基础侦察（被动+隐蔽端口，一次确认）</option>
+              <option value="2">L2 深度指纹（三级门控）</option>
+              <option value="3">L3 自适应低扰动（三级门控+逐项确认）</option>
+            </select></label>
+            <label>agent 并发 <input name="agents" type="number" min="1" max="4" placeholder="2（默认）"></label>
+            <label>授权背景 --note <input name="note" placeholder="工单号/授权书编号"></label>
+            <label class="check"><input type="checkbox" name="authorized" required> 我已获得对该目标的合法书面授权（HARD）</label>
+            <label class="check"><input type="checkbox" name="auto_confirm"> --auto-confirm（仅限授权自动化；关闭则确认弹窗逐字输入）</label>
+            <label class="check"><input type="checkbox" name="serial"> --serial（回退单 agent 串行路径）</label>
+            <div class="form-actions"><button type="submit" class="btn primary">启动扫描</button></div>
+          </form>
+        </div>
+        <div class="card"><h2>扫描任务</h2><div id="scan-list"></div></div>
+        <div class="card"><h2>实时控制台</h2><div id="console-feed" class="console-feed"></div>
+          <div class="form-actions"><button class="btn" id="console-clear">清屏</button></div></div>
+      </section>
+
+      <!-- 快速 L1 -->
+      <section class="panel" data-panel="pipeline">
+        <div class="card">
+          <h2>L1 确定性流水线（无 LLM · 被动+隐蔽端口）</h2>
+          <form id="pipeline-form" class="form-grid">
+            <label>目标 <input name="target" placeholder="example.com" required></label>
+            <label>输出格式 <select name="output_format">
+              <option value="markdown">markdown</option><option value="json">json</option><option value="csv">csv</option>
+            </select></label>
+            <label>对比旧报告（可选） <input name="diff_path" placeholder="reports/recon_xxx.json"></label>
+            <label class="check"><input type="checkbox" name="authorized" required> 我已获得对该目标的合法书面授权（HARD）</label>
+            <div class="form-actions"><button type="submit" class="btn primary">启动流水线</button></div>
+          </form>
+        </div>
+        <div class="card"><h2>扫描任务</h2><div id="pipeline-list"></div></div>
+      </section>
+
+      <!-- LLM 会话 -->
+      <section class="panel" data-panel="session">
+        <div class="card">
+          <h2>会话（LangGraph · 受控采集 REPL）</h2>
+          <form id="session-form" class="form-grid">
+            <label>目标 <input name="target" placeholder="example.com" required></label>
+            <label>模型覆盖（可选） <input name="model" placeholder="留空用 config.yaml"></label>
+            <label>恢复会话 ID（可选） <input name="resume_id" placeholder="--resume"></label>
+            <div class="form-actions"><button type="submit" class="btn primary">开始会话</button></div>
+          </form>
+        </div>
+        <div class="card" id="session-work" hidden>
+          <div class="session-head">
+            <span id="session-target"></span>
+            <span id="session-status" class="badge">—</span>
+            <span id="session-usage" class="muted"></span>
+          </div>
+          <div id="chat-feed" class="chat-feed"></div>
+          <div id="chat-pending"></div>
+          <form id="chat-form" class="chat-form">
+            <input name="text" placeholder="输入任务或回答（/new、/budget cost USD、状态、报告、abort）" autocomplete="off">
+            <button type="submit" class="btn primary">发送</button>
+          </form>
+          <div class="form-actions">
+            <button class="btn" id="session-report-md">生成 MD 报告</button>
+            <button class="btn" id="session-stop">stop 保存</button>
+            <button class="btn danger" id="session-abort">abort 中止</button>
+            <button class="btn" id="session-new">/new 新任务</button>
+            <button class="btn danger" id="session-close">关闭会话</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 报告中心 -->
+      <section class="panel" data-panel="reports">
+        <div class="card">
+          <h2>报告列表（reports/）</h2>
+          <div class="form-actions diff-row">
+            <select id="diff-old"></select><span class="muted">对比</span><select id="diff-new"></select>
+            <button class="btn" id="diff-run">生成增量对比</button>
+          </div>
+          <div id="report-list"></div>
+        </div>
+        <div class="card" id="report-view-card" hidden>
+          <h2 id="report-view-title">查看</h2>
+          <div id="report-view" class="report-view"></div>
+        </div>
+      </section>
+
+      <!-- 工具目录 -->
+      <section class="panel" data-panel="tools">
+        <div class="card"><h2>工具清单（name / 最低级别 / 状态）</h2>
+          <div class="form-actions"><button class="btn" id="tools-refresh">刷新</button></div>
+          <div id="tools-list"></div></div>
+      </section>
+
+      <!-- 审计日志 -->
+      <section class="panel" data-panel="audit">
+        <div class="card">
+          <h2>审计日志（JSONL + SHA-256 哈希链）</h2>
+          <div class="form-actions">
+            <button class="btn" id="audit-refresh">刷新尾部</button>
+            <button class="btn primary" id="audit-verify">校验哈希链</button>
+            <span id="audit-verify-result" class="muted"></span>
+          </div>
+          <div id="audit-list"></div>
+        </div>
+      </section>
+
+      <!-- 环境自检 -->
+      <section class="panel" data-panel="doctor">
+        <div class="card"><h2>环境自检（工具/网络/Key/审计链/快照）</h2>
+          <div class="form-actions"><button class="btn primary" id="doctor-run">运行体检</button></div>
+          <pre id="doctor-out" class="console-feed" hidden></pre></div>
+      </section>
+
+      <!-- 痕迹清理 -->
+      <section class="panel" data-panel="cleanup">
+        <div class="card">
+          <h2>痕迹清理（audit.log 与 reports/ 永不清理）</h2>
+          <form id="cleanup-form" class="form-grid">
+            <label>范围 <select name="scope">
+              <option value="session">session（本次会话痕迹）</option>
+              <option value="system">system（签名文件 + DNS 缓存）</option>
+              <option value="artifacts">artifacts（证据库/工作区，破坏性）</option>
+              <option value="all">all（session+artifacts+system，破坏性）</option>
+            </select></label>
+            <label>目标过滤（system 范围） <input name="target" placeholder="可选"></label>
+            <div class="form-actions">
+              <button type="submit" class="btn">预览（dry-run）</button>
+              <button type="button" class="btn danger" id="cleanup-run">执行清理</button>
+              <button type="button" class="btn" id="cleanup-dns">刷新本机 DNS 缓存</button>
+            </div>
+          </form>
+          <pre id="cleanup-preview" class="console-feed" hidden></pre>
+        </div>
+      </section>
+
+      <!-- 编排扫描 -->
+      <section class="panel" data-panel="orchestrate">
+        <div class="card">
+          <h2>自定义编排扫描（勾选工具 · 分级解锁 · 标准报告）</h2>
+          <form id="orchestrate-form" class="form-grid">
+            <label>目标 <input name="target" placeholder="example.com" required></label>
+            <label>预设模板 <select name="preset" id="orchestrate-preset">
+              <option value="">手动勾选</option>
+              <option value="asset_recon">资产测绘（被动+端口+指纹）</option>
+              <option value="deep_probe">深度探测（深度指纹+路径）</option>
+              <option value="l3_passive_active">低扰动主动（L3 目标级链）</option>
+            </select></label>
+            <label>agent 并发 <input name="agents" type="number" min="1" max="4" placeholder="2"></label>
+            <label>授权背景 --note <input name="note" placeholder="可选"></label>
+            <label class="check"><input type="checkbox" name="authorized" required> 我已获得合法书面授权（HARD）</label>
+            <label class="check"><input type="checkbox" name="auto_confirm"> --auto-confirm（关闭则门控弹窗逐字输入）</label>
+            <div class="form-actions"><button type="submit" class="btn primary">启动编排</button></div>
+          </form>
+        </div>
+        <div class="card"><h2>工具勾选（按级别分组 · 仅列可编排工具）</h2><div id="orchestrate-tools" class="empty">加载中…</div></div>
+        <div class="card"><h2>编排任务</h2><div id="orchestrate-list"></div></div>
+      </section>
+
+      <!-- 工具调用台 -->
+      <section class="panel" data-panel="console">
+        <div class="card">
+          <h2>调用台目标与级别</h2>
+          <form id="console-form" class="form-grid">
+            <label>目标 <input name="target" placeholder="example.com（调用台范围锁）" required></label>
+            <div class="form-actions"><button type="submit" class="btn primary">绑定目标</button></div>
+          </form>
+          <div class="form-actions" id="console-meta"></div>
+          <div class="form-actions">
+            <button class="btn" id="console-unlock2">解锁 L2（三级确认）</button>
+            <button class="btn danger" id="console-unlock3">解锁 L3（三级确认）</button>
+          </div>
+        </div>
+        <div class="card">
+          <h2>单工具调用（完整守卫链 · 参数表单按 schema 动态生成）</h2>
+          <div class="form-grid">
+            <label>工具 <select id="console-tool"></select></label>
+            <label class="muted" id="console-tool-desc">先绑定目标</label>
+          </div>
+          <div id="console-args" class="form-grid"></div>
+          <div class="form-actions"><button class="btn primary" id="console-run">执行调用</button></div>
+        </div>
+        <div class="card" id="console-result-card" hidden>
+          <h2 id="console-result-title">调用结果</h2>
+          <div id="console-result" class="report-view"></div>
+        </div>
+      </section>
+
+      <!-- 资产库 -->
+      <section class="panel" data-panel="assets">
+        <div class="card">
+          <h2>资产库（聚合全部报告 · 去重合并 · 首见/末见）</h2>
+          <div class="form-actions diff-row">
+            <input id="assets-q" placeholder="关键词筛选（子域/主机/路径…）">
+            <button class="btn" id="assets-refresh">刷新</button>
+            <button class="btn" id="assets-export">导出 CSV</button>
+            <span id="assets-meta" class="muted"></span>
+          </div>
+          <div id="assets-tabs" class="tabs">
+            <button class="tab active" data-t="subdomains">子域</button>
+            <button class="tab" data-t="ports">端口面</button>
+            <button class="tab" data-t="tech">指纹</button>
+            <button class="tab" data-t="risk_paths">风险路径</button>
+            <button class="tab" data-t="api_endpoints">API 端点</button>
+          </div>
+          <div id="assets-table"></div>
+        </div>
+      </section>
+
+      <!-- 监控任务 -->
+      <section class="panel" data-panel="monitors">
+        <div class="card">
+          <h2>监控任务（定时 L1 基础侦察 · 自动轮次 diff · webhook 通知）</h2>
+          <form id="monitor-form" class="form-grid">
+            <label>目标 <input name="target" placeholder="example.com" required></label>
+            <label>间隔（小时，≥6） <input name="interval_h" type="number" min="6" value="24"></label>
+            <div class="form-actions"><button type="submit" class="btn primary">创建监控</button></div>
+          </form>
+        </div>
+        <div class="card"><h2>监控列表</h2><div id="monitor-list"></div></div>
+      </section>
+
+      <!-- 模型接入 -->
+      <section class="panel" data-panel="model">
+        <div class="card">
+          <h2>LLM API 接入（写入 config.yaml model 段）</h2>
+          <div id="model-info" class="kv-grid"></div>
+          <form id="model-form" class="form-grid">
+            <label>模型名（litellm 格式） <input name="name" placeholder="gpt-4o-mini / deepseek/deepseek-chat"></label>
+            <label>API 根地址（可选） <input name="api_base" placeholder="https://api.example.com/v1"></label>
+            <label>API Key（只写不读） <input name="api_key" type="password" placeholder="留空=不覆盖已有 Key"></label>
+            <label>Key 环境变量名（可选） <input name="api_key_env" placeholder="OPENAI_API_KEY"></label>
+            <label>超时（秒） <input name="timeout" type="number" min="10" max="600" placeholder="120"></label>
+            <label>Fallback（逗号分隔） <input name="fallback" placeholder="claude-3-5-sonnet, deepseek-chat"></label>
+            <div class="form-actions">
+              <button type="submit" class="btn primary">保存配置</button>
+              <button type="button" class="btn" id="model-test">测试连接（单次 ping）</button>
+              <button type="button" class="btn" id="model-reload">重载配置</button>
+              <span id="model-result" class="muted"></span>
+            </div>
+          </form>
+        </div>
+        <div class="card"><h2>说明</h2><div class="muted">「LLM 会话」与「AI 报告解读」依赖此处配置。测试结果返回实际应答模型名（测试时自动屏蔽 fallback）。保存后请点「重载配置」。</div></div>
+      </section>
+
+      <!-- 情报源 -->
+      <section class="panel" data-panel="intel">
+        <div class="card">
+          <h2>情报源接入状态（config.yaml 配置 Key 即启用）</h2>
+          <div id="intel-list"></div>
+          <div class="form-actions"><button class="btn" id="intel-refresh">刷新</button></div>
+        </div>
+      </section>
+
+      <!-- 配置管理 -->
+      <section class="panel" data-panel="config">
+        <div class="card">
+          <h2>config.yaml 原文编辑（保存前 pydantic 校验）</h2>
+          <div class="muted" id="config-path"></div>
+          <textarea id="config-raw" class="config-editor" spellcheck="false"></textarea>
+          <div class="form-actions">
+            <button class="btn primary" id="config-save">校验并保存</button>
+            <button class="btn" id="config-reload">重载配置（对后续扫描生效）</button>
+            <span id="config-result" class="muted"></span>
+          </div>
+        </div>
+        <div class="card">
+          <h2>生效配置（密钥脱敏）</h2>
+          <div class="form-actions"><button class="btn" id="config-masked-refresh">刷新</button></div>
+          <div id="config-masked" class="report-view"></div>
+        </div>
+      </section>
+
+      <!-- MCP -->
+      <section class="panel" data-panel="mcp">
+        <div class="card"><h2>MCP 服务器信息</h2><div id="mcp-info" class="kv-grid"></div>
+          <h2>启动方式</h2><pre id="mcp-hint" class="console-feed" hidden></pre>
+          <h2>安全策略（不可覆盖）</h2><pre id="mcp-policy" class="console-feed" hidden></pre></div>
+        <div class="card"><h2>工具 Schema</h2><div id="mcp-tools"></div></div>
+      </section>
+
+    </div>
+  </main>
+</div>
+
+<!-- 网关确认弹窗（HARD：确认码逐字输入） -->
+<div id="gate-modal" class="modal hidden">
+  <div class="modal-box gate-box">
+    <h2>门控确认（逐字输入，不可代填）</h2>
+    <pre id="gate-prompt" class="gate-prompt"></pre>
+    <input id="gate-answer" placeholder="按提示输入确认码 / yes / abort" autocomplete="off">
+    <div class="form-actions">
+      <button class="btn primary" id="gate-submit">提交</button>
+      <button class="btn danger" id="gate-abort">abort 中止</button>
+    </div>
+  </div>
+</div>
+
+<!-- 通用确认弹窗 -->
+<div id="confirm-modal" class="modal hidden">
+  <div class="modal-box">
+    <h2 id="confirm-title">确认</h2>
+    <p id="confirm-text" class="muted"></p>
+    <div class="form-actions">
+      <button class="btn danger" id="confirm-yes">确认执行</button>
+      <button class="btn" id="confirm-no">取消</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

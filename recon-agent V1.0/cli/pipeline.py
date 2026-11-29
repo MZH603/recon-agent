@@ -115,9 +115,12 @@ PORT_SCAN_PORTS = "80,443,22,8080,8443,3389,3306,6379"
 async def _stage_l1_ports(data, settings: Settings) -> None:
     """L1 隐蔽端口扫描（v1.1 自原 L1 并入）：存活主机 ≤6 台，nmap 缺失自动降级 builtin。
 
+    v1.2 多 agent：主机间并行（agent 池默认并发，同主机由 registry 主机闸门保持串行）。
     HARD：仅 TCP Connect（enforce_stealth 强制）；结果并入 port_map（不覆盖 80/443 推断）；
     单台失败记 notes 不中断。
     """
+    import asyncio
+
     from tools.builtin.nmap_tool import NmapTool, PortScanParams
     from utils.logger import ok as _ok
 
@@ -125,18 +128,28 @@ async def _stage_l1_ports(data, settings: Settings) -> None:
     if not hosts:
         return
     tool = NmapTool(settings)
+    pool = max(1, min(int(getattr(settings, "AGENT_POOL_DEFAULT", 2)),
+                      int(getattr(settings, "AGENT_POOL_HARD", 4))))
+    sem = asyncio.Semaphore(pool)
+    lock = asyncio.Lock()
     discovered = 0
-    for host in hosts:
-        result = await tool.run(PortScanParams(target=host, ports=PORT_SCAN_PORTS))
-        if not result.success:
-            data.notes.append(f"L1 端口扫描失败 {host}: {result.error[:120]}")
-            continue
-        open_ports = result.data.get("open_ports", [])
-        existing = set(data.port_map.get(host, []))
-        data.port_map[host] = sorted(existing | {int(p) for p in open_ports})
-        discovered += len(open_ports)
-        degraded = " [降级 builtin]" if result.degraded else ""
-        _ok(f"L1 端口 {host}: {open_ports or '无'}{degraded}")
+
+    async def _scan(host: str) -> None:
+        nonlocal discovered
+        async with sem:
+            result = await tool.run(PortScanParams(target=host, ports=PORT_SCAN_PORTS))
+        async with lock:  # 汇总段互斥（asyncio 单线程下保证累加有序）
+            if not result.success:
+                data.notes.append(f"L1 端口扫描失败 {host}: {result.error[:120]}")
+                return
+            open_ports = result.data.get("open_ports", [])
+            existing = set(data.port_map.get(host, []))
+            data.port_map[host] = sorted(existing | {int(p) for p in open_ports})
+            discovered += len(open_ports)
+            degraded = " [降级 builtin]" if result.degraded else ""
+            _ok(f"L1 端口 {host}: {open_ports or '无'}{degraded}")
+
+    await asyncio.gather(*(_scan(h) for h in hosts))
     data.notes.append(
         f"L1 隐蔽端口扫描: {len(hosts)} 台 × {PORT_SCAN_PORTS}（开放 {discovered}；"
         f"完整端口面可用 --profile aggressive 级联）")

@@ -38,7 +38,7 @@ def test_evidence_tools_target_required_and_bounded(tmp_path):
     tools={tool.name:tool for tool in build_evidence_tools(SimpleNamespace(TOOL_EVIDENCE_DIR=str(tmp_path)))}
     assert set(tools)=={'evidence_get','evidence_search','artifact_read'}
     for tool in tools.values():
-        assert tool.min_level==0
+        assert tool.min_level==1 and tool.local_only  # v1.2：L0 已并入 L1；本地工具零目标接触
         assert 'target' in tool.params_model.model_json_schema()['required']
     getter=tools['evidence_get']; params=getter.params_model(target='example.com',evidence_id=evidence_id,max_bytes=1024)
     result=asyncio.run(getter.run(params))
