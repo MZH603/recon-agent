@@ -188,6 +188,31 @@ def test_monitor_manager_lifecycle(tmp_path, monkeypatch):
     asyncio.run(main())
 
 
+def test_monitor_reenable_after_restart_starts_loop(tmp_path, monkeypatch):
+    """回归（v1.3）：启动时处于停用状态的监控没有调度循环；控制台点「启用」必须补启，否则永不执行。"""
+    monkeypatch.setattr("platforms.paths.get_output_dir", lambda: tmp_path / "reports")
+    (tmp_path / "reports").mkdir()
+    (tmp_path / "reports" / "monitors.json").write_text(json.dumps({"monitors": [{
+        "monitor_id": "mon-abc123", "target": "mon.example.com", "interval_h": 24,
+        "enabled": False, "last_run": "", "last_status": "", "last_diff": "",
+        "runs": 0, "created": "2026-12-01 09:00:00"}]}), encoding="utf-8")
+
+    async def main():
+        mgr = MonitorManager(lambda m: None, Settings())
+        mgr.start_all(Settings())
+        assert mgr._tasks == {}, "停用的监控在启动时不建调度循环"
+        assert mgr.set_enabled("mon-abc123", True)["ok"]
+        assert "mon-abc123" in mgr._tasks, "重新启用后必须有调度循环"
+        mgr.set_enabled("mon-abc123", True)
+        assert len(mgr._tasks) == 1, "重复启用不重复建循环"
+        for task in list(mgr._tasks.values()):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    asyncio.run(main())
+
+
 def test_latest_report_pair(tmp_path, monkeypatch):
     monkeypatch.setattr("platforms.paths.get_output_dir", lambda: tmp_path / "reports")
     (tmp_path / "reports").mkdir()

@@ -3,6 +3,7 @@ v1.2 多 agent 共享限速/主机闸门跨扫描生效；token 模式沿用 cli
 
 组件：
 - LogTap       订阅 utils.logger 日志流：环形缓冲 + 跨线程安全广播给 WebSocket 订阅者
+               （每条带单调 seq 供重连去重；扫描/会话上下文内的日志附带来源标签）
 - GateRelay    把 ScanGate 交互提示转发到浏览器（确认码仍由操作者逐字输入，语义不变）
 - ScanManager  级联/流水线扫描生命周期：同目标互斥、优雅中止（gate.abort）与强制取消
 - SessionManager  LLM 会话聊天台：submit/resume/state/on_event + 会话报告
@@ -10,6 +11,8 @@ v1.2 多 agent 共享限速/主机闸门跨扫描生效；token 模式沿用 cli
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 import secrets
 import threading
 import time
@@ -33,20 +36,45 @@ SESSION_STATUS_LABELS = {
     "paused": "已暂停",
 }
 
+# 日志来源标签：扫描/会话运行期间在其上下文内打标，LogTap 据此给日志条目附带
+# scan_id / session_id（前端「任务·执行过程」与活动流按任务筛选）。asyncio 任务与
+# asyncio.to_thread 工作线程继承上下文；独立子进程内产生的日志不带标签。
+_log_source: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
+    "recon_web_log_source", default=None)
+
+
+@contextlib.contextmanager
+def log_source(kind: str, source_id: str):
+    """with 块内产生的控制台日志带上来源标签（kind: scan / session）。"""
+    token = _log_source.set((kind, source_id))
+    try:
+        yield
+    finally:
+        _log_source.reset(token)
+
 
 class LogTap:
-    """订阅全局日志流：环形缓冲 + WebSocket 队列广播（doctor 线程安全）。"""
+    """订阅全局日志流：环形缓冲 + WebSocket 队列广播（doctor 线程安全）。
+
+    每条带进程内单调递增 seq：WS 重连会重放缓冲尾部，前端据 seq 去重。
+    """
 
     def __init__(self, loop: asyncio.AbstractEventLoop, maxlen: int = 4000) -> None:
         self._loop = loop
         self._buf: deque[dict] = deque(maxlen=maxlen)
         self._queues: set[asyncio.Queue] = set()
         self._lock = threading.Lock()
+        self._seq = 0
         self._unsubscribe = logger.subscribe(self._on_log)
 
     def _on_log(self, level: str, text: str) -> None:
-        entry = {"ts": time.strftime("%H:%M:%S"), "level": level, "text": text}
         with self._lock:
+            self._seq += 1
+            entry = {"seq": self._seq, "ts": time.strftime("%H:%M:%S"),
+                     "level": level, "text": text}
+            source = _log_source.get()
+            if source:
+                entry[f"{source[0]}_id"] = source[1]
             self._buf.append(entry)
         self._broadcast({"type": "log", **entry})
 
@@ -89,7 +117,7 @@ class GateRelay:
 
     def __init__(self, broadcast) -> None:
         self._broadcast = broadcast  # 在事件循环线程内调用
-        self._pending: dict[str, asyncio.Future] = {}
+        self._pending: dict[str, tuple[str, asyncio.Future]] = {}
         self._seq = 0
 
     async def prompt(self, text: str) -> str:
@@ -97,7 +125,7 @@ class GateRelay:
         self._seq += 1
         request_id = f"gp-{self._seq}-{secrets.token_hex(4)}"
         fut: asyncio.Future = loop.create_future()
-        self._pending[request_id] = fut
+        self._pending[request_id] = (text, fut)
         self._broadcast({"type": "gate_prompt", "request_id": request_id, "prompt": text})
         try:
             return await fut
@@ -105,15 +133,17 @@ class GateRelay:
             self._pending.pop(request_id, None)
 
     def answer(self, request_id: str, value: str) -> bool:
-        fut = self._pending.get(request_id)
+        pending = self._pending.get(request_id)
+        fut = pending[1] if pending else None
         if fut is None or fut.done():
             return False
         fut.set_result(str(value))
         return True
 
     def pending_prompts(self) -> list[dict]:
-        return [{"type": "gate_prompt", "request_id": rid}
-                for rid in list(self._pending)]
+        """未应答提示（含原文）：重连重放时操作者仍能看到要确认的内容。"""
+        return [{"type": "gate_prompt", "request_id": rid, "prompt": text}
+                for rid, (text, _fut) in list(self._pending.items())]
 
 
 class ScanManager:
@@ -186,6 +216,12 @@ class ScanManager:
 
     async def _run(self, rec: dict, settings: Settings, output_format: str,
                    diff_path: str | None) -> None:
+        """任务体在其上下文内的日志打上 scan_id（前端任务详情「执行过程」按此筛选）。"""
+        with log_source("scan", rec["scan_id"]):
+            await self._run_inner(rec, settings, output_format, diff_path)
+
+    async def _run_inner(self, rec: dict, settings: Settings, output_format: str,
+                         diff_path: str | None) -> None:
         try:
             if rec["kind"] == "cascade":
                 from scripts.full_scan import run as full_cascade
@@ -349,10 +385,12 @@ class SessionManager:
         async with rec["lock"]:
             runtime = rec["runtime"]
             state = await runtime.state()
-            if state.get("pending"):
-                state = await runtime.resume(text)
-            else:
-                state = await runtime.submit(text)
+            # 本轮产生的日志打上 session_id（活动流/会话运行日志按此筛选）
+            with log_source("session", session_id):
+                if state.get("pending"):
+                    state = await runtime.resume(text)
+                else:
+                    state = await runtime.submit(text)
         self._broadcast({"type": "session_status", "session": self._public(rec, state)})
         return {"ok": True, "session": self._public(rec, state)}
 

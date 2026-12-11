@@ -1,0 +1,6 @@
+{
+  "name": "recon-agent-web-static",
+  "private": true,
+  "type": "module",
+  "description": "Marks the browser ES modules in this directory as ESM so tests/web/*.test.mjs can import them under Node."
+}

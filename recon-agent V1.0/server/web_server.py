@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import io
 import json
+import re
 import secrets
 import time
 from pathlib import Path
@@ -24,7 +25,8 @@ from utils.config import Settings, get_settings
 from utils.logger import audit, err, ok, section, warn
 
 WEB_TOKEN_HEADER = "X-Recon-Token"
-_WEB_SENSITIVE_NAMES = {"api_key", "api_secret", "password", "tor_control_password"}
+_WEB_SENSITIVE_NAMES = {"api_key", "api_secret", "password", "tor_control_password",
+                        "token", "access_token", "secret", "client_secret"}
 
 
 class WebContext:
@@ -80,14 +82,28 @@ def check_token(request_or_ws, token: str) -> bool:
 
 
 # ---------- 序列化辅助 ----------
+def _is_secret_key(key: str) -> bool:
+    """键名是否为需要脱敏的凭据本身（*_env / *_env_name 只是变量名引用，不脱敏）。"""
+    kl = str(key).lower()
+    if kl.endswith("_env") or kl.endswith("_env_name"):
+        return False
+    return (kl in _WEB_SENSITIVE_NAMES or kl.endswith("_api_key")
+            or kl.endswith("_api_secret") or kl.endswith("_token")
+            or kl.endswith("_secret") or kl.endswith("_password"))
+
+
 def _mask(obj):
-    """递归脱敏：*_API_KEY/_API_SECRET/api_key/api_secret/password 一律 ***。"""
+    """递归脱敏：*_API_KEY/_API_SECRET/api_key/api_secret/password 一律 ***。
+
+    url 字段里可能内嵌代理凭据（socks5://user:pass@host），复用 _mask_url 打码。
+    """
     if isinstance(obj, dict):
         out = {}
         for key, value in obj.items():
             kl = str(key).lower()
-            if ((kl in _WEB_SENSITIVE_NAMES or kl.endswith("_api_key")
-                 or kl.endswith("_api_secret")) and value):
+            if kl == "url" and isinstance(value, str) and "@" in value:
+                out[key] = _mask_url(value)
+            elif _is_secret_key(key) and value:
                 out[key] = "***"
             else:
                 out[key] = _mask(value)
@@ -272,9 +288,14 @@ async def _tool_catalog(settings: Settings) -> tuple[list[dict], dict]:
 
 
 async def api_tools(request):
-    ctx: WebContext = request.app.state.ctx
+    from server.web_orchestration import ORCHESTRATION_PRESET_LABELS, ORCHESTRATION_PRESETS
+
     items, externals = await asyncio.to_thread(_sync_tool_catalog)
+    # 编排预设模板随工具目录下发（单一事实来源；前端不再手抄成员表）
+    presets = [{"id": key, "label": ORCHESTRATION_PRESET_LABELS.get(key, key),
+                "tools": list(tools)} for key, tools in ORCHESTRATION_PRESETS.items()]
     return _json_response({"ok": True, "tools": items, "externals": externals,
+                           "presets": presets,
                            "integrations_doc": "docs/tool-extensions.md"})
 
 
@@ -564,19 +585,42 @@ async def api_report_diff(request):
 
 
 async def api_scan_start(request):
+    """扫描启动入口：mode → cascade / pipeline / custom（编排必须携带 tools）。
+
+    custom 的工具清单原样传给 ScanManager（未传则编排退化为级联，且任务不会出现在
+    编排列表——v1.3 修复）；agents 缺省为配置默认值，显式给出时必须是 1..4。
+    """
     ctx: WebContext = request.app.state.ctx
     body = await _body(request)
+    mode = str(body.get("mode") or "cascade")
+    if mode not in ("cascade", "pipeline", "custom"):
+        return _err(ValueError(f"未知扫描模式: {mode}"))
+    raw_tools = body.get("tools")
+    if raw_tools is not None and not isinstance(raw_tools, list):
+        return _err(ValueError("tools 必须是工具名数组"))
+    tools = [str(t).strip() for t in (raw_tools or []) if str(t).strip()]
+    agents = body.get("agents")
+    if agents not in (None, ""):
+        try:
+            agents = int(agents)
+        except (TypeError, ValueError):
+            return _err(ValueError("agents 必须是 1..4 的整数"))
+        if not 1 <= agents <= 4:
+            return _err(ValueError("agents 必须是 1..4 的整数"))
+    else:
+        agents = None
     result = await ctx.scans.start(
         target=str(body.get("target", "")).strip(),
-        kind="pipeline" if body.get("mode") == "pipeline" else "cascade",
+        kind=mode,
         level=int(body.get("level", 1)),
         authorized=bool(body.get("authorized")),
         auto_confirm=bool(body.get("auto_confirm")),
         serial=bool(body.get("serial")),
-        agents=body.get("agents"),
+        agents=agents,
         note=str(body.get("note", "")),
         output_format=str(body.get("output_format", "markdown")),
         diff_path=body.get("diff_path"),
+        tools=tools,
         settings=ctx.settings,
     )
     return _json_response(result, status=200 if result.get("ok") else 400)
@@ -685,6 +729,68 @@ async def api_cleanup_dns(request):
     return _json_response({"ok": True, "flushed": bool(flush_local_dns_cache())})
 
 
+_SECRET_LINE_RE = re.compile(r"(?i)(api_key|api_secret|password|token|secret)")
+
+
+def _mask_raw_text(text: str) -> str:
+    """config.yaml 原文脱敏：敏感键的值与 URL 内嵌凭据一律 ***，保持行数/缩进不变。
+
+    编辑器据此展示与编辑；保存时由 _restore_raw_secrets 用磁盘原值回填。
+    """
+    out = []
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        eol = line[len(body):]
+        if body.lstrip().startswith("#"):
+            out.append(line)
+            continue
+        key, sep, val = body.partition(":")
+        if not sep:
+            out.append(line)
+            continue
+        if "@" in val and "://" in val:
+            out.append(key + sep + _mask_url(val) + eol)
+            continue
+        if val.strip() and _SECRET_LINE_RE.search(key) and not key.strip().lower().endswith(("_env", "_env_name")):
+            quote = val.strip()[0] if val.strip()[0] in "\"'" else ""
+            masked = f"{quote}***{quote}" if quote else "***"
+            out.append(f"{key}{sep} {masked}{eol}")
+            continue
+        out.append(line)
+    return "".join(out)
+
+
+def _secret_pairs(text: str) -> list[tuple[str, str]]:
+    """提取原文中的 (脱敏行, 原始行) 对，供保存时回填。"""
+    pairs: list[tuple[str, str]] = []
+    for line in text.splitlines():
+        if line.lstrip().startswith("#"):
+            continue
+        key, sep, val = line.partition(":")
+        if not sep or not val.strip():
+            continue
+        masked = _mask_raw_text(line)
+        if masked != line:
+            pairs.append((masked, line))
+    return pairs
+
+
+def _restore_raw_secrets(content: str, original: str) -> str:
+    """把编辑器提交内容中仍是 *** 的敏感行，换回磁盘上的原始行。"""
+    if "***" not in content or not original:
+        return content
+    lookup: dict[str, str] = {}
+    for masked, orig in _secret_pairs(original):
+        lookup[masked.strip()] = orig
+    out = []
+    for line in content.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        eol = line[len(body):]
+        orig = lookup.get(body.strip())
+        out.append(orig + eol if orig else line)
+    return "".join(out)
+
+
 async def api_config_get(request):
     ctx: WebContext = request.app.state.ctx
     from platforms.paths import get_config_dir
@@ -695,7 +801,7 @@ async def api_config_get(request):
     return _json_response({
         "ok": True,
         "path": str(path.resolve()),
-        "raw": raw,
+        "raw": _mask_raw_text(raw),
         "masked": _mask(ctx.settings.model_dump(mode="json")),
         "summary": settings_summary(ctx.settings),
     })
@@ -708,6 +814,9 @@ async def api_config_save(request):
     content = str(body.get("content", ""))
     if not content.strip():
         return _err(ValueError("配置内容为空"))
+    path = Path("config.yaml")
+    original = path.read_text(encoding="utf-8") if path.exists() else ""
+    content = _restore_raw_secrets(content, original)
     try:
         data = yaml.safe_load(content) or {}
         model_data = data.pop("model", {})
@@ -718,7 +827,6 @@ async def api_config_save(request):
             ModelConfig(**model_data)
     except Exception as exc:  # noqa: BLE001 —— 校验失败拒绝写盘
         return _err(ValueError(f"配置校验失败（未保存）: {exc}"))
-    path = Path("config.yaml")
     try:
         path.write_text(content, encoding="utf-8", newline="")
     except OSError as exc:
@@ -883,6 +991,9 @@ async def ws_endpoint(websocket):
     try:
         for entry in ctx.tap.tail(200):
             await websocket.send_json({"type": "log", **entry})
+        # 握手帧在日志重放之后发送（保持「订阅后首帧即日志」的既有契约）：
+        # started_at 供前端识别服务进程重启 → 重置日志 seq 去重基线
+        await websocket.send_json({"type": "hello", "started_at": ctx.started_at})
         for prompt in ctx.relay.pending_prompts():
             await websocket.send_json(prompt)
         receiver = asyncio.create_task(_ws_receive(websocket, ctx))
@@ -942,8 +1053,20 @@ def build_app(ctx: WebContext):
 
     static_dir = Path(__file__).resolve().parent / "web_static"
 
+    class _StaticFiles(StaticFiles):
+        """静态资源带 Cache-Control: no-cache：每次经 ETag 协商。
+
+        前端由十余个 ES 模块组成；若浏览器按启发式缓存命中旧模块，升级后会新旧混用而出错。
+        本地服务每次协商的代价可忽略。
+        """
+
+        def file_response(self, *args, **kwargs):
+            response = super().file_response(*args, **kwargs)
+            response.headers["Cache-Control"] = "no-cache"
+            return response
+
     async def index(request):
-        return FileResponse(static_dir / "index.html")
+        return FileResponse(static_dir / "index.html", headers={"Cache-Control": "no-cache"})
 
     async def startup():
         ctx.setup()
@@ -1027,7 +1150,7 @@ def build_app(ctx: WebContext):
         Route("/api/session/{sid}/command", guarded(api_session_command), methods=["POST"]),
         Route("/api/session/{sid}/report", guarded(api_session_report), methods=["POST"]),
         Route("/api/session/{sid}/close", guarded(api_session_close), methods=["POST"]),
-        Mount("/static", StaticFiles(directory=str(static_dir)), name="static"),
+        Mount("/static", _StaticFiles(directory=str(static_dir)), name="static"),
     ]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.ctx = ctx

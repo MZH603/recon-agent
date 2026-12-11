@@ -2,6 +2,7 @@
 import asyncio
 import contextlib
 import json
+import time
 
 import pytest
 from starlette.testclient import TestClient
@@ -49,6 +50,17 @@ def test_index_served_without_token(client):
     assert b"recon-agent" in resp.content
 
 
+def test_static_assets_revalidate_every_load(client):
+    """前端由多个 ES 模块组成：index 与静态资源必须 no-cache（每次协商），避免升级后新旧模块混用。"""
+    resp = client.get("/")
+    assert resp.headers["cache-control"] == "no-cache"
+    asset = client.get("/static/app.js")
+    assert asset.status_code == 200 and asset.headers["cache-control"] == "no-cache"
+    assert asset.headers.get("etag"), "协商缓存依赖 ETag"
+    again = client.get("/static/app.js", headers={"If-None-Match": asset.headers["etag"]})
+    assert again.status_code == 304, "未变更时走 304，不重复传正文"
+
+
 # ---------- 扫描入口校验 ----------
 def test_scan_start_requires_authorized(client):
     resp = client.post("/api/scan/start", headers=_hdr(),
@@ -62,6 +74,74 @@ def test_scan_start_rejects_protected_tld(client):
                        json={"target": "example.gov.cn", "level": 1, "authorized": True})
     assert resp.status_code == 400
     assert "合规拦截" in resp.json()["error"]
+
+
+def _wait_scan(client, scan_id: str, timeout: float = 5.0) -> dict:
+    """轮询到指定扫描离开 running（任务在 TestClient 的事件循环线程内执行）。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        scan = next(s for s in client.get("/api/scans", headers=_hdr()).json()["scans"]
+                    if s["scan_id"] == scan_id)
+        if scan["status"] != "running":
+            return scan
+        time.sleep(0.05)
+    raise AssertionError(f"扫描 {scan_id} 未在 {timeout}s 内结束")
+
+
+def test_scan_start_custom_mode_runs_orchestration(client, monkeypatch):
+    """mode=custom + tools → kind=custom 且工具清单送达编排引擎。
+
+    回归（v1.3 修复）：此前非 pipeline 一律按 cascade 启动且丢弃 tools，
+    编排任务实际跑成 L1 级联、且永远不出现在编排列表。
+    """
+    import scripts.full_scan as full_scan
+    import server.web_orchestration as orch
+
+    cascade_calls, custom_calls = [], []
+
+    async def fake_cascade(**kwargs):
+        cascade_calls.append(kwargs["target"])
+        return 0
+
+    async def fake_custom(**kwargs):
+        custom_calls.append(kwargs["tools"])
+        logger.info("orch-tagged-line")
+        return 0, {"fake": True}
+
+    monkeypatch.setattr(full_scan, "run", fake_cascade)
+    monkeypatch.setattr(orch, "run_custom_orchestration", fake_custom)
+    tools = ["dns_enum", "wayback_urls"]
+    resp = client.post("/api/scan/start", headers=_hdr(), json={
+        "target": "example.com", "mode": "custom", "tools": tools,
+        "authorized": True, "auto_confirm": False, "agents": 2, "note": ""})
+    assert resp.status_code == 200
+    scan = resp.json()["scan"]
+    assert scan["kind"] == "custom" and scan["tools"] == tools
+    done = _wait_scan(client, scan["scan_id"])
+    assert done["status"] == "done" and done["summary"] == {"fake": True}
+    assert done["level"] == 3, "级别取所选工具最高级（dns_enum 为 L3）"
+    assert custom_calls == [tools], "编排引擎必须收到工具清单"
+    assert cascade_calls == [], "不得退化为级联扫描"
+    kinds = [s["kind"] for s in client.get("/api/scans", headers=_hdr()).json()["scans"]]
+    assert kinds.count("custom") == 1, "编排列表按 kind=custom 筛选必须可见"
+    # 扫描上下文内的日志带 scan_id（任务详情「执行过程」按此筛选）
+    tagged = [e for e in client.app.state.ctx.tap.tail(200)
+              if e.get("scan_id") == scan["scan_id"]]
+    assert any(e["text"] == "orch-tagged-line" for e in tagged)
+
+
+def test_scan_start_rejects_bad_mode_tools_agents(client):
+    """未知模式 / 非数组 tools / 越界 agents 显式拒绝，不落到默认分支启动扫描。"""
+    base = {"target": "example.com", "authorized": True}
+    resp = client.post("/api/scan/start", headers=_hdr(), json={**base, "mode": "bogus"})
+    assert resp.status_code == 400 and "未知扫描模式" in resp.json()["error"]
+    resp = client.post("/api/scan/start", headers=_hdr(),
+                       json={**base, "mode": "custom", "tools": "dns_enum"})
+    assert resp.status_code == 400 and "tools" in resp.json()["error"]
+    for agents in (9, 0, "many"):
+        resp = client.post("/api/scan/start", headers=_hdr(), json={**base, "agents": agents})
+        assert resp.status_code == 400 and "agents" in resp.json()["error"]
+    assert client.get("/api/scans", headers=_hdr()).json()["scans"] == []
 
 
 def test_scan_manager_same_target_mutex(monkeypatch):
@@ -108,6 +188,20 @@ def test_config_response_masks_secrets(client):
     body = resp.text
     assert "topsecret-abc" not in body
     assert "***" in body
+
+
+def test_config_response_masks_proxy_credentials(client):
+    # 代理 URL 内嵌凭据在 masked 与 raw 两处都必须打码（HARD：任何响应中密钥一律脱敏）；
+    # 注释行是模板示例、*_env 是变量名引用，都不属于凭据本身。
+    # 保存时由 _restore_raw_secrets 用磁盘原值回填，编辑保存不会丢配置。
+    body = client.get("/api/config", headers=_hdr()).json()
+    masked = json.dumps(body["masked"], ensure_ascii=False)
+    assert "user:pass@" not in masked
+    active = [ln for ln in body["raw"].splitlines() if not ln.lstrip().startswith("#")]
+    raw_active = "\n".join(active)
+    assert "user:pass@" not in raw_active
+    assert "api_key_env: ***" not in raw_active
+    assert '"***"' in raw_active        # 敏感键值打码且保留引号风格
 
 
 # ---------- 报告路径白名单 ----------
@@ -160,6 +254,54 @@ def test_gate_relay_resolves_prompt():
     asyncio.run(main())
 
 
+def test_gate_relay_pending_prompt_keeps_text():
+    """WS 重连重放的未应答提示必须带原文（否则浏览器只能看到「提示内容缺失」，
+    操作者无法知道自己正在确认什么——HARD 门控语义下不可接受）。"""
+    async def main():
+        relay = GateRelay(lambda m: None)
+        task = asyncio.create_task(relay.prompt("请输入 CONFIRM L2："))
+        await asyncio.sleep(0)
+        pending = relay.pending_prompts()
+        assert pending[0]["prompt"] == "请输入 CONFIRM L2："
+        assert relay.answer(pending[0]["request_id"], "yes")
+        assert await task == "yes"
+        assert relay.pending_prompts() == []
+
+    asyncio.run(main())
+
+
+def test_log_tap_seqs_and_tags_scan_logs():
+    """日志 seq 单调递增（WS 重连重放去重）；扫描上下文内的日志带 scan_id 标签。"""
+    from server.web_runtime import LogTap, log_source
+
+    async def main():
+        tap = LogTap(asyncio.get_running_loop())
+        try:
+            logger.info("plain-line")
+            with log_source("scan", "scan-7"):
+                logger.info("scan-line")
+            logger.ok("after-line")
+            entries = tap.tail(10)
+        finally:
+            tap.close()
+        seqs = [e["seq"] for e in entries]
+        assert seqs == sorted(seqs) and len(set(seqs)) == 3
+        by_text = {e["text"]: e for e in entries}
+        assert "scan_id" not in by_text["plain-line"] and "scan_id" not in by_text["after-line"]
+        assert by_text["scan-line"]["scan_id"] == "scan-7", "来源标签仅作用于 with 块内"
+        # 不同 kind 落在不同键（scan_id / session_id），互不串扰
+        tap2 = LogTap(asyncio.get_running_loop())
+        try:
+            with log_source("session", "sess-1"):
+                logger.warn("session-line")
+            entry = tap2.tail(1)[0]
+        finally:
+            tap2.close()
+        assert entry["session_id"] == "sess-1" and "scan_id" not in entry
+
+    asyncio.run(main())
+
+
 # ---------- 审计端点 ----------
 def test_mcp_endpoint(client):
     resp = client.get("/api/mcp", headers=_hdr())
@@ -167,6 +309,21 @@ def test_mcp_endpoint(client):
     data = resp.json()
     assert data["ok"] and data["server_info"]["name"] == "recon-agent"
     assert len(data["tool_schemas"]) > 20 and data["safety_policy"]
+
+
+def test_tools_endpoint_returns_presets(client):
+    """/api/tools 随目录下发编排预设（单一事实来源），成员均为可编排工具。"""
+    from server.web_orchestration import ORCHESTRATION_PRESETS
+
+    data = client.get("/api/tools", headers=_hdr()).json()
+    assert [p["id"] for p in data["presets"]] == list(ORCHESTRATION_PRESETS)
+    by_name = {t["name"]: t for t in data["tools"]}
+    assert data["externals"], "外部工具探测结果随目录下发"
+    for preset in data["presets"]:
+        assert preset["label"] and preset["label"] != preset["id"], "预设必须有中文名"
+        assert preset["tools"] == ORCHESTRATION_PRESETS[preset["id"]]
+        assert all(by_name[name]["orchestratable"] for name in preset["tools"])
+        assert all("input_schema" in by_name[name] for name in by_name), "schema 供动态表单"
 
 
 def test_audit_verify_endpoint(client):
@@ -186,9 +343,17 @@ def test_ws_rejects_bad_token(client):
 def test_ws_streams_log_broadcast(client):
     with client.websocket_connect(f"/ws?token={TOKEN}") as ws:
         logger.info("web-ws-smoke-line")
-        msg = ws.receive_json()
-        assert msg["type"] == "log"
-        assert msg["text"] == "web-ws-smoke-line"
+        # 日志帧与握手帧（hello，重放之后发送）可能任意交错：两帧都必须到达
+        seen, hello = None, None
+        while seen is None or hello is None:
+            msg = ws.receive_json()
+            if msg["type"] == "log" and msg["text"] == "web-ws-smoke-line":
+                seen = msg
+            elif msg["type"] == "hello":
+                hello = msg
+        assert seen["level"] == "info" and isinstance(seen["seq"], int)
+        # started_at 标识服务进程（前端据此识别重启并重置 seq 去重基线）
+        assert hello["started_at"] == client.app.state.ctx.started_at
         ws.send_json({"type": "ping"})
         pong = ws.receive_json()
         assert pong["type"] == "pong"

@@ -116,6 +116,13 @@ ORCHESTRATION_PRESETS: dict[str, list[str]] = {
                           "origin_hunt", "reverse_dns", "cloud_enum"],
 }
 
+# 预设模板中文名（随 /api/tools 下发给编排面板）
+ORCHESTRATION_PRESET_LABELS: dict[str, str] = {
+    "asset_recon": "资产测绘",
+    "deep_probe": "深度探测",
+    "l3_passive_active": "低扰动主动",
+}
+
 # 结果合并时按 data 形态分流（与 full_scan/coordinator 同口径）
 
 

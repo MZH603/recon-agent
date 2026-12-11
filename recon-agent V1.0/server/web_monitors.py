@@ -154,6 +154,9 @@ class MonitorManager:
             return {"ok": False, "error": "监控不存在"}
         rec["enabled"] = bool(enabled)
         self._persist()
+        # 服务启动时处于停用状态的监控没有调度循环：重新启用时必须补启，否则永远不会执行
+        if rec["enabled"]:
+            self._start_loop(rec, self.settings)
         return {"ok": True, "monitor": self._public(rec)}
 
     def _find(self, monitor_id: str) -> dict | None:
