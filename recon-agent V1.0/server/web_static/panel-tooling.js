@@ -125,11 +125,23 @@ function bindTools() {
 // 预设只填「模型名 + API 根地址」；Key 永远由操作者自己填。取值口径见 README「模型接入」
 const MODEL_PRESETS = [
   { id: "openai", label: "OpenAI", name: "openai/gpt-4o-mini", api_base: "",
-    hint: "OpenAI 官方端点：根地址留空走默认；Key 填下方输入框或设置 OPENAI_API_KEY。" },
+    hint: "OpenAI 官方端点：根地址留空走默认；Key 填下方输入框或设置 OPENAI_API_KEY。常用模型：gpt-4o、gpt-4o-mini、gpt-4.1、gpt-4.1-mini、o3、o4-mini。" },
   { id: "deepseek", label: "DeepSeek", name: "openai/deepseek-chat", api_base: "https://api.deepseek.com/v1",
-    hint: "OpenAI 兼容协议：openai/ 前缀只指定请求协议，发给服务端的仍是 deepseek-chat；Key 填下方输入框。" },
+    hint: "OpenAI 兼容协议：openai/ 前缀只指定请求协议，发给服务端的仍是 deepseek-chat；Key 填下方输入框。常用模型：deepseek-chat、deepseek-reasoner。" },
+  { id: "qwen", label: "通义千问", name: "openai/qwen-plus", api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    hint: "阿里云百炼 OpenAI 兼容端点；Key 填下方输入框或设置 DASHSCOPE_API_KEY。常用模型：qwen-max、qwen-plus、qwen-turbo、qwen-long、qwen3-235b-a22b。" },
+  { id: "kimi", label: "Kimi (Moonshot)", name: "openai/moonshot-v1-8k", api_base: "https://api.moonshot.cn/v1",
+    hint: "月之暗面 OpenAI 兼容端点；Key 填下方输入框或设置 MOONSHOT_API_KEY。常用模型：moonshot-v1-8k、moonshot-v1-32k、moonshot-v1-128k。" },
+  { id: "grok", label: "xAI Grok", name: "openai/grok-2", api_base: "https://api.x.ai/v1",
+    hint: "xAI OpenAI 兼容端点；Key 填下方输入框或设置 XAI_API_KEY。常用模型：grok-2、grok-2-mini、grok-beta。" },
+  { id: "groq", label: "Groq", name: "openai/llama-3.3-70b-versatile", api_base: "https://api.groq.com/openai/v1",
+    hint: "Groq 超低延迟推理端点；Key 填下方输入框或设置 GROQ_API_KEY。常用模型：llama-3.3-70b-versatile、llama-3.1-8b-instant、gemma2-9b-it、qwen-2.5-32b。" },
+  { id: "gemini", label: "Google Gemini", name: "openai/gemini-2.0-flash", api_base: "https://generativelanguage.googleapis.com/v1beta/openai",
+    hint: "Google Gemini OpenAI 兼容端点；Key 填下方输入框（Google AI Studio 密钥）。常用模型：gemini-2.0-flash、gemini-2.5-flash、gemini-2.5-pro。" },
+  { id: "glm", label: "智谱 GLM", name: "openai/glm-4-flash", api_base: "https://open.bigmodel.cn/api/paas/v4",
+    hint: "智谱 AI OpenAI 兼容端点；Key 填下方输入框或设置 ZHIPUAI_API_KEY。常用模型：glm-4-plus、glm-4-air、glm-4-flash、glm-4-long。" },
   { id: "ollama", label: "Ollama 本地", name: "ollama/qwen2.5:7b", api_base: "http://localhost:11434/v1",
-    hint: "本地零网络推理，无需 Key；模型名改成你已 pull 的模型。" },
+    hint: "本地零网络推理，无需 Key；模型名改成你已 pull 的模型。常用：qwen2.5:7b、llama3.1:8b、deepseek-r1:7b、gemma2:9b。" },
 ];
 const ENV_LABEL = { RECON_MODEL: "RECON_MODEL", RECON_API_BASE: "RECON_API_BASE", RECON_API_KEY: "RECON_API_KEY" };
 

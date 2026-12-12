@@ -45,7 +45,7 @@ platforms/                     平台路径、子进程与同步工作进程
 server/                        向外提供 MCP 服务与本地 Web 控制台
   mcp_server.py                MCP stdio 服务器
   tools_bridge.py              MCP → ToolRegistry 桥接
-  web_server.py                Web 控制台：Starlette 应用/路由/鉴权/WS（v1.2）
+  web_server.py                Web 控制台：Starlette 应用/路由/环路同源校验/脱敏/WS（v1.2+）
   web_runtime.py               Web 运行时：LogTap/GateRelay/ScanManager/SessionManager
   web_static/                  Web 前端（原生 JS 单页，极简科技风，无构建）
 scripts/                       确定性扫描与辅助脚本
@@ -74,24 +74,19 @@ Agent 主循环为 `decide → validate → authorize → execute → evaluate`�
 
 - 默认确定性模式：`cli.pipeline → collectors/工具 → output`。部分收集仍直接调用工具，并未全部统一到注册表；统一执行入口属于后续行为调整。
 - 级联扫描：`scripts.full_scan.run` 为分发器——默认派发到 `core.multiagent.ScanCoordinator`（多 agent 并发编排）；`--serial` 或 `MULTI_AGENT_ENABLED=false` 回退 `run_serial`（v1.1 串行路径，行为不变）。
-- 向外提供 MCP：`server.mcp_server → server.tools_bridge → ToolRegistry`。
+- 向外提供 MCP：`server.mcp_server → server.tools_bridge → ToolRegistry`（扫描深度由 `--allow-l1/l2/l3` 启动参数声明，最高者生效；未声明的级别被门控拒绝）。
 - 接入外部 MCP：`tools.adapters.mcp_tools → tools.adapters.mcp_client → 外部服务器`。
-- 本地 Web 控制台：`cli.main --web → server.web_server（Starlette/uvicorn，127.0.0.1 + token）`，
+- 本地 Web 控制台：`cli.main --web → server.web_server（Starlette/uvicorn，127.0.0.1 直连）`，
   扫描经 `web_runtime.ScanManager` 在同一事件循环进程内运行，会话经 `SessionManager`
   驱动 `create_session_runtime`；门控确认经 `GateRelay` 转发到浏览器逐字应答
   （HARD 语义不变）。
 
 ## Web 控制台（v1.2）
 
-`recon-agent --web` 启动本地控制台（仅 127.0.0.1，每进程随机 token，沿用
-`cli/tui_bridge.py` 鉴权模式）。前端为 `server/web_static/` 下无构建原生 JS 单页
-应用（11 个面板：总览/级联扫描/快速 L1/LLM 会话/报告中心/工具目录/审计/自检/
-清理/配置/MCP）。
+`recon-agent --web` 启动本地控制台（仅 127.0.0.1，直接访问模式：无访问令牌，
+打开地址即进入）。前端为 `server/web_static/` 下无构建原生 JS 单页应用
+（19 个面板分四组：工作台/扫描/数据/系统）。
 
-安全与执行语义：
-
-- 全部 `/api/*` 与 `/ws` 校验 token（`X-Recon-Token` 头或 `?token=`），
-  `hmac.compare_digest` 恒定时间比较；无令牌 401 / WS code 1008 拒连；
 - 日志流：`utils.logger.subscribe` 广播钩子 → `LogTap` 环形缓冲 + WebSocket
   队列（跨线程安全，doctor 在工作线程运行）；
 - 门控中继：`GateRelay` 把 `ScanGate` 提示推送到浏览器模态，操作者逐字输入
@@ -99,10 +94,44 @@ Agent 主循环为 `decide → validate → authorize → execute → evaluate`�
   强制取消 = task.cancel；
 - 扫描管理：同目标互斥、不同目标并行（共享 v1.2 多 agent 安全底座）；
   会话管理：每会话互斥锁 + `on_event` 事件流 + 会话报告；
-- 响应脱敏：`*_API_KEY/_SECRET`、`api_key`、`password` 一律 `***`；
+- 响应脱敏：`*_API_KEY/_SECRET`、`api_key`、`password` 一律 `***`；代理 URL 内嵌
+  凭据（`socks5://user:pass@host`）在 `masked` 与 `raw` 两处都按 `_mask_url` 打码，
+  `*_env`/`*_env_name` 只是变量名引用故不脱敏；保存配置时由 `_restore_raw_secrets`
+  用磁盘原值回填 `***` 行，编辑保存不会把真实 Key 覆盖成星号；
   报告读取走文件名白名单（`recon_*`/`scan_state_*`，防路径穿越）；
 - 配置编辑：config.yaml 原文保存前经 `Settings(**yaml)` pydantic 校验，
   失败拒绝写盘；「重载」触发 `get_settings.cache_clear()`。
+
+## Web 控制台访问边界（直接访问模式）
+
+v1.2 曾用「每进程随机 token」作为本机访问防线（终端打印 `/?token=…`，前端全屏
+令牌门，全部 `/api/*` 401、`/ws` close 1008）。该设计已移除：打开
+`http://127.0.0.1:8600/` 即进入控制台，不再有任何令牌输入。
+
+安全边界改由 `LoopbackGuardMiddleware`（`server/web_server.py`）承担，它是 ASGI
+原生中间件而非 `BaseHTTPMiddleware`，因此同一份逻辑同时覆盖 HTTP 与 WebSocket：
+
+| 请求特征 | 判定 | HTTP | WebSocket |
+|---|---|---|---|
+| `Host` 不属于 `127.0.0.1`/`localhost`/`::1` | 非本机访问（DNS rebinding 形态） | 400 | close 1008 |
+| `Sec-Fetch-Site: cross-site` | 浏览器跨站请求 | 403 | close 1008 |
+| 带 `Origin` 且与本机不同源（协议/主机/端口逐一比对） | 跨站借道（本机网页 CSRF） | 403 | close 1008 |
+| 无 `Origin` | 地址栏导航 / curl / 同源 GET | 放行 | 放行 |
+
+判定细节：
+
+- `_split_authority` 解析 `host[:port]` 与 `[::1]:port` 两种形态，端口越界视为非法；
+- `_same_loopback_origin` 把 WebSocket 的 `scope["scheme"]`（`ws`/`wss`）归一到
+  `http`/`https` 后再比对——浏览器 WS 握手的 `Origin` 用 http(s) 协议名，
+  严格相等会把正常本机 WS 自己拒掉（实测表现为界面一直「重连中」）；
+- WebSocket 拒绝发生在 `accept()` 之前，浏览器侧表现为握手失败；HTTP 拒绝返回统一
+  JSON 错误信封 `{"ok": false, "error": …}`。
+
+`guarded()` 现在只做错误信封（`ValueError → 400`、其他异常 `→ 500`），不再鉴权。
+前端 `core.js` 不再设置 `X-Recon-Token` 头、不再把 401 转成 `unauthorized` 事件；
+`app.js` 删除了令牌门 DOM 与 `?token=` 解析，启动流程为 `route(); connectWS();`。
+服务重启后 WS 断连只走退避重连，不再弹任何输入框。
+
 
 ## 级联多 agent 并发编排（v1.2）
 

@@ -2,8 +2,10 @@
 
 HARD 安全边界：
 - 仅绑定 127.0.0.1（不提供任何对外监听选项）；
-- 每进程随机 token（secrets.token_urlsafe(32)，沿用 cli/tui_bridge.py 模式），
-  全部 /api/* 与 /ws 校验 token（X-Recon-Token 头或 ?token=），失败 401/静默关闭；
+- 直接访问模式：无访问令牌，打开地址即进入控制台；
+- 拒绝跨站借道：仅接受 Host 为 127.0.0.1/localhost/::1 的请求，且 Origin 头
+  （浏览器跨站请求必带）必须与本机同源，否则 403/拒连——防 DNS rebinding 与
+  本机网页 CSRF（见 LoopbackGuardMiddleware）；
 - 门控语义不变：L2/L3 三级确认码由操作者在浏览器弹窗逐字输入（GateRelay）；
 - 任何 API 响应中密钥一律脱敏（***）。
 """
@@ -12,11 +14,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
-import hmac
 import io
 import json
 import re
-import secrets
 import time
 from pathlib import Path
 
@@ -24,18 +24,17 @@ import utils.logger as logger
 from utils.config import Settings, get_settings
 from utils.logger import audit, err, ok, section, warn
 
-WEB_TOKEN_HEADER = "X-Recon-Token"
 _WEB_SENSITIVE_NAMES = {"api_key", "api_secret", "password", "tor_control_password",
                         "token", "access_token", "secret", "client_secret"}
+# 环路主机白名单：Web 控制台只接受本机地址访问（Host/Origin 校验共用）
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 class WebContext:
     """Web 控制台共享上下文（startup 事件中完成事件循环绑定）。"""
 
-    def __init__(self, settings: Settings | None = None,
-                 token: str | None = None) -> None:
+    def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
-        self.token = token or secrets.token_urlsafe(32)
         self.started_at = time.time()
         self.tap = None
         self.relay = None
@@ -68,17 +67,101 @@ class WebContext:
             self.tap._broadcast(message)
 
 
-def check_token(request_or_ws, token: str) -> bool:
-    """token 校验（header 或 query；hmac.compare_digest 恒定时间比较）。"""
-    supplied = ""
-    headers = getattr(request_or_ws, "headers", {})
-    if headers:
-        supplied = headers.get(WEB_TOKEN_HEADER, "") or ""
-    if not supplied:
-        supplied = str(request_or_ws.query_params.get("token", ""))
-    if not supplied:
+# ---------- 环路同源校验（替代访问令牌） ----------
+_AUTHORITY_RE = re.compile(r"^(?:\[(?P<v6>[0-9A-Fa-f:.]+)\]|(?P<name>[^:\[\]]+))"
+                           r"(?::(?P<port>[0-9]{1,5}))?$")
+
+
+def _split_authority(value: str | None) -> tuple[str, str | None] | None:
+    """`host[:port]` / `[::1]:port` → (小写主机名, 端口字符串)；格式非法返回 None。"""
+    match = _AUTHORITY_RE.match((value or "").strip())
+    if match is None:
+        return None
+    host = (match["v6"] or match["name"] or "").strip().lower()
+    if not host:
+        return None
+    port = match["port"]
+    if port is not None and int(port) > 65535:
+        return None
+    return host, port
+
+
+def _is_loopback_authority(value: str | None) -> bool:
+    parts = _split_authority(value)
+    return parts is not None and parts[0] in _LOOPBACK_HOSTS
+
+
+def _same_loopback_origin(origin: str, host: str | None, scheme: str) -> bool:
+    """Origin 与本机请求是否同源（协议 + 环路主机 + 端口逐一相同）。
+
+    WebSocket 的 scope["scheme"] 是 ws/wss，而浏览器握手 Origin 用 http/https，
+    两者必须先归一到同一传输家族再比较，否则正常本机 WS 会被自己拒掉。
+    """
+    from urllib.parse import urlsplit
+
+    host_parts = _split_authority(host)
+    if host_parts is None:
         return False
-    return hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8"))
+    try:
+        parts = urlsplit(origin.strip())
+        origin_port = parts.port
+    except ValueError:  # 端口非法（urlsplit 惰性抛出）
+        return False
+    expected = {"http": "http", "https": "https", "ws": "http", "wss": "https"}.get(scheme)
+    if expected is None or parts.scheme != expected:
+        return False
+    if (parts.hostname or "").lower() not in _LOOPBACK_HOSTS:
+        return False
+    default_port = 443 if expected == "https" else 80
+    request_port = int(host_parts[1]) if host_parts[1] else default_port
+    return (origin_port if origin_port is not None else default_port) == request_port
+
+
+class LoopbackGuardMiddleware:
+    """ASGI 中间件：只放行本机环路同源访问（直接访问模式的唯一边界）。
+
+    替代访问令牌：浏览器打开地址即进入控制台，但本机网页/脚本不能借道调用 API。
+    - Host 必须是 127.0.0.1 / localhost / ::1（带端口亦可），否则 400，WS 拒连；
+    - `Sec-Fetch-Site: cross-site` 直接拒绝（浏览器跨站请求必带该头）；
+    - 带 Origin 头时（浏览器跨站请求必带）必须与本机同源，否则 403，WS 拒连；
+    - 无 Origin 头放行：地址栏直接导航、curl、同源 GET 都不发送 Origin——
+      这是「打开即用」成立的前提。
+    挡住的攻击面：恶意网页 fetch/表单/`<img>` 访问 127.0.0.1（CSRF）与
+    把自有域名解析到 127.0.0.1 的 DNS rebinding（Host 校验）。
+    """
+
+    def __init__(self, app) -> None:
+        self.app = app
+
+    @staticmethod
+    def _reject_reason(scope) -> tuple[int, str] | None:
+        headers = {key.decode("latin-1").lower(): value.decode("latin-1")
+                   for key, value in scope.get("headers") or []}
+        host = headers.get("host", "")
+        if not _is_loopback_authority(host):
+            return 400, "拒绝非本机地址访问：Host 必须是 127.0.0.1 / localhost"
+        if headers.get("sec-fetch-site", "").strip().lower() == "cross-site":
+            return 403, "拒绝跨站请求（Sec-Fetch-Site: cross-site）"
+        origin = headers.get("origin")
+        if origin and not _same_loopback_origin(origin, host, scope.get("scheme", "http")):
+            return 403, "拒绝跨站请求：Origin 与本机控制台不同源"
+        return None
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        reason = self._reject_reason(scope)
+        if reason is None:
+            await self.app(scope, receive, send)
+            return
+        status, message = reason
+        if scope["type"] == "websocket":
+            # 握手阶段未 accept：直接关闭，浏览器侧表现为连接失败
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        with contextlib.suppress(Exception):  # 客户端可能已断开
+            await _json_response({"ok": False, "error": message}, status=status)(scope, receive, send)
 
 
 # ---------- 序列化辅助 ----------
@@ -980,7 +1063,7 @@ def _json_response(payload: dict, status: int = 200):
 # ---------- WebSocket ----------
 async def ws_endpoint(websocket):
     ctx: WebContext = request_ctx(websocket)
-    if ctx is None or not check_token(websocket, ctx.token):
+    if ctx is None:   # 未经过 lifespan 初始化：无法提供日志/门控中继
         await websocket.close(code=1008)
         return
     from starlette.websockets import WebSocketDisconnect
@@ -1045,8 +1128,9 @@ def request_ctx(connection):
 
 
 def build_app(ctx: WebContext):
-    """组装 Starlette 应用（鉴权路由挂 guard；静态与 index 免 token）。"""
+    """组装 Starlette 应用（无令牌直连；全部路由经环路同源中间件拦截）。"""
     from starlette.applications import Starlette
+    from starlette.middleware import Middleware
     from starlette.responses import FileResponse
     from starlette.routing import Mount, Route, WebSocketRoute
     from starlette.staticfiles import StaticFiles
@@ -1090,9 +1174,8 @@ def build_app(ctx: WebContext):
             await shutdown()
 
     def guarded(handler):
+        """统一错误信封（直接访问模式：不做鉴权）。"""
         async def wrapper(request):
-            if not check_token(request, ctx.token):
-                return _json_response({"ok": False, "error": "无效访问令牌"}, status=401)
             try:
                 return await handler(request)
             except ValueError as exc:
@@ -1152,7 +1235,8 @@ def build_app(ctx: WebContext):
         Route("/api/session/{sid}/close", guarded(api_session_close), methods=["POST"]),
         Mount("/static", _StaticFiles(directory=str(static_dir)), name="static"),
     ]
-    app = Starlette(routes=routes, lifespan=lifespan)
+    app = Starlette(routes=routes, lifespan=lifespan,
+                    middleware=[Middleware(LoopbackGuardMiddleware)])
     app.state.ctx = ctx
     return app
 
@@ -1181,11 +1265,11 @@ async def serve_web(port: int = 8600, settings: Settings | None = None,
 
     ctx = WebContext(settings=settings)
     app = build_app(ctx)
-    url = f"http://127.0.0.1:{int(port)}/?token={ctx.token}"
+    url = f"http://127.0.0.1:{int(port)}/"
     section("Web 控制台 · 极简科技风")
-    ok("访问地址（单行完整复制）:")
+    ok("访问地址（直接在浏览器打开，无需令牌）:")
     print(url)
-    warn("HARD：仅绑定 127.0.0.1；URL 含访问令牌，请勿转发/泄露；L2/L3 确认码需在浏览器逐字输入")
+    warn("HARD：仅绑定 127.0.0.1 并只接受本机同源访问；L2/L3 确认码需在浏览器逐字输入")
     audit("web_server_start", {"port": int(port)})
     if open_browser:
         import threading

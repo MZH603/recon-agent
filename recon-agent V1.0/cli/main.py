@@ -81,7 +81,7 @@ def run(
     mcp_mode: bool = typer.Option(False, "--mcp", help="MCP stdio 服务器模式（供第三方 Agent 接入）"),
     authorized_for: str = typer.Option(None, "--authorized-for", help="MCP 模式授权范围（逗号分隔域名，HARD 必填）"),
     allow_l1: bool = typer.Option(False, "--allow-l1", help="MCP 模式放行 L1（HARD：L2 在 MCP 下永久禁止）"),
-    web_mode: bool = typer.Option(False, "--web", help="本地 Web 控制台（极简科技风；HARD：仅 127.0.0.1 + 随机 token）"),
+    web_mode: bool = typer.Option(False, "--web", help="本地 Web 控制台（极简科技风；HARD：仅 127.0.0.1，本机直接访问）"),
     web_port: int = typer.Option(8600, "--web-port", min=1, max=65535, help="Web 控制台端口"),
     web_open: bool = typer.Option(True, "--web-open/--no-web-open", help="启动后自动打开浏览器"),
     output_format: str = typer.Option("markdown", "--output-format", "--format", help="markdown|json|csv"),

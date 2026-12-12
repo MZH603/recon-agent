@@ -64,6 +64,26 @@ model:
       base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
       api_key_env: DASHSCOPE_API_KEY
       model: qwen-plus
+    - name: moonshot
+      base_url: https://api.moonshot.cn/v1
+      api_key_env: MOONSHOT_API_KEY
+      model: moonshot-v1-8k
+    - name: xai
+      base_url: https://api.x.ai/v1
+      api_key_env: XAI_API_KEY
+      model: grok-2
+    - name: groq
+      base_url: https://api.groq.com/openai/v1
+      api_key_env: GROQ_API_KEY
+      model: llama-3.3-70b-versatile
+    - name: gemini
+      base_url: https://generativelanguage.googleapis.com/v1beta/openai
+      api_key_env: GEMINI_API_KEY
+      model: gemini-2.0-flash
+    - name: zhipu
+      base_url: https://open.bigmodel.cn/api/paas/v4
+      api_key_env: ZHIPUAI_API_KEY
+      model: glm-4-flash
     - name: ollama-local
       base_url: http://localhost:11434/v1
       api_key_env: OLLAMA_API_KEY

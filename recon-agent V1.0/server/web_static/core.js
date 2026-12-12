@@ -1,7 +1,7 @@
 /* recon-agent Web 控制台 — 核心层：纯函数 / API / WebSocket / 渲染器。
    无构建 / 无 CDN / 原生 ES 模块。纯函数集中在本文件（tests/web/*.test.mjs 直接导入做单测），
    模块顶层不触碰 DOM，保证 node 可导入。
-   鉴权：token 存 sessionStorage（随标签页失效）；WS 接收日志流 / 门控提示 / 任务与会话事件。 */
+   直接访问：无访问令牌（后端只接受本机环路同源请求）；WS 接收日志流 / 门控提示 / 任务与会话事件。 */
 "use strict";
 
 // ================= DOM 快捷 =================
@@ -196,16 +196,7 @@ export const tabState = {
   del: (key) => areaDel(sessionArea, `recon_${key}`),
 };
 
-// ================= 令牌与网络状态 =================
-export const TOKEN_KEY = "recon_web_token";
-export const WEB_TOKEN_HEADER = "X-Recon-Token";
-let token = areaGet(sessionArea, TOKEN_KEY) || "";
-export const getToken = () => token;
-export function setToken(value) {
-  token = value || "";
-  if (token) areaSet(sessionArea, TOKEN_KEY, token); else areaDel(sessionArea, TOKEN_KEY);
-}
-
+// ================= 网络状态 =================
 export const net = {
   ws: "idle",            // idle | connecting | online | reconnecting
   online: typeof navigator === "undefined" ? true : navigator.onLine,
@@ -216,7 +207,6 @@ function setNet(patch) { Object.assign(net, patch); emit("net", { ...net }); }
 // ================= API =================
 async function request(path, opts = {}) {
   const headers = Object.assign({}, opts.headers || {});
-  headers[WEB_TOKEN_HEADER] = token;
   if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
   let resp;
   try {
@@ -228,12 +218,6 @@ async function request(path, opts = {}) {
     throw e;
   }
   if (net.down) setNet({ down: false });
-  if (resp.status === 401) {
-    emit("unauthorized");
-    const e = new Error("访问令牌无效或已变更");
-    e.code = 401;
-    throw e;
-  }
   return resp;
 }
 
@@ -256,11 +240,11 @@ export async function apiBlob(path) {
   return resp.blob();
 }
 
-/** 统一加载错误出口：401 → 令牌门（app 监听 unauthorized）；其余 → ui:error 提示。失败返回 null。 */
+/** 统一加载错误出口：失败 → ui:error 提示并返回 null。 */
 export async function guard(promise, { quiet = false } = {}) {
   try { return await promise; }
   catch (err) {
-    if (!quiet && err && err.code !== 401) emit("ui:error", { message: err.message || String(err) });
+    if (!quiet) emit("ui:error", { message: err.message || String(err) });
     return null;
   }
 }
@@ -307,7 +291,7 @@ function startHeartbeat(socket) {
 }
 
 function scheduleReconnect() {
-  if (manualClose || !token) return;
+  if (manualClose) return;
   clearTimeout(retryTimer);
   const delay = Math.min(15000, 1000 * 2 ** attempts) + Math.random() * 400;
   attempts = Math.min(attempts + 1, 5);
@@ -337,13 +321,12 @@ function handleMessage(m) {
 
 export function connectWS() {
   clearTimeout(retryTimer); retryTimer = null;
-  if (!token) return;
   if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
   manualClose = false;
   const proto = location.protocol === "https:" ? "wss" : "ws";
   let socket;
   try {
-    socket = new WebSocket(`${proto}://${location.host}/ws?token=${encodeURIComponent(token)}`);
+    socket = new WebSocket(`${proto}://${location.host}/ws`);
   } catch { scheduleReconnect(); return; }
   ws = socket;
   setNet({ ws: attempts ? "reconnecting" : "connecting" });

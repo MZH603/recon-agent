@@ -108,6 +108,25 @@ model:
 修改 YAML 或环境变量后退出并重新启动会话（可用会话 ID 恢复），让新进程重新加载配置。
 直接 Key 不写入配置对象的显示/导出、会话或报告；包含真实 Key 的 YAML 请保留在本机，不要提交到版本库。
 
+#### 内置供应商预设（9 家）
+
+`config.yaml` 已预置 8 个命名端点，Web 控制台「模型接入」面板另含 OpenAI 默认项。
+预设只填模型名与 `api_base`，**Key 始终由操作者填写**（页面不会代填）：
+
+| 供应商 | 模型名 | Key 环境变量 |
+|---|---|---|
+| OpenAI（默认） | `gpt-4o-mini` | `OPENAI_API_KEY` |
+| DeepSeek | `openai/deepseek-chat` | `DEEPSEEK_API_KEY` |
+| 通义千问 | `openai/qwen-plus` | `DASHSCOPE_API_KEY` |
+| Kimi (Moonshot) | `openai/moonshot-v1-8k` | `MOONSHOT_API_KEY` |
+| xAI Grok | `openai/grok-2` | `XAI_API_KEY` |
+| Groq | `openai/llama-3.3-70b-versatile` | `GROQ_API_KEY` |
+| Google Gemini | `openai/gemini-2.0-flash` | `GEMINI_API_KEY` |
+| 智谱 GLM | `openai/glm-4-flash` | `ZHIPUAI_API_KEY` |
+| Ollama 本地 | `ollama/qwen2.5:32b` | `OLLAMA_API_KEY`（本地可空） |
+
+用 `--model deepseek` 这类短名即可命中端点，不必记完整模型名；上表模型为常用默认值，具体以供应商控制台为准。
+
 模型到第一条任务才初始化，配置或连接失败会暂停，允许报告、退出并恢复；会话不会自动运行默认流水线。
 
 ## 匿名层（可选，默认关闭）
@@ -192,7 +211,7 @@ recon-agent --session -t example.com --authorized -o reports --output-format jso
 | `quit` / `退出` / EOF | 保存并关闭，保留待确认节点 |
 | Ctrl+C | 安全关闭；未完成执行保留为恢复/不确定状态，不自动重试 |
 
-每个新进程从未解锁状态（级别 0）开始，`--level`/`--profile` 不预先授予会话权限（v1.1 起 L0 已并入 L1 基础侦察：被动采集 + 隐蔽端口扫描，一次确认；`--profile passive` 为 `stealth` 的兼容别名）。L1 需一次确认；L2 依次输入 `CONFIRM 2`、目标精确串、`I UNDERSTAND AND AUTHORIZE`，并逐动作确认。L3（`--profile l3` / `--level 3`）沿用 L2 门控强度（确认码为 `CONFIRM 3`），在「不影响目标正常活动」的绝对底线上运行自适应低扰动主动侦察（扰动控制器退避/熔断，tier1 手段 SYN/UDP/-sV 需逐项确认）。重启后重新确认。`--batch`/MCP 永久禁止 L2/L3；非 TTY 默认不代填 L2/L3 确认，授权自动化级联必须显式指定 `--auto-confirm`。该选项不替会话填写确认码。`--resume` 必须与 `--session` 搭配，会话不能与 `--mcp` 搭配。
+每个新进程从未解锁状态（级别 0）开始，`--level`/`--profile` 不预先授予会话权限（v1.1 起 L0 已并入 L1 基础侦察：被动采集 + 隐蔽端口扫描，一次确认；`--profile passive` 为 `stealth` 的兼容别名）。L1 需一次确认；L2 依次输入 `CONFIRM 2`、目标精确串、`I UNDERSTAND AND AUTHORIZE`，并逐动作确认。L3（`--profile l3` / `--level 3`）沿用 L2 门控强度（确认码为 `CONFIRM 3`），在「不影响目标正常活动」的绝对底线上运行自适应低扰动主动侦察（扰动控制器退避/熔断，tier1 手段 SYN/UDP/-sV 需逐项确认）。重启后重新确认。`--batch` 永久禁止 L2/L3；MCP 模式的扫描深度由启动参数 `--allow-l1` / `--allow-l2` / `--allow-l3` 显式声明（未声明的级别一律拒绝，调用方无法自行提升）；非 TTY 默认不代填 L2/L3 确认，授权自动化级联必须显式指定 `--auto-confirm`。该选项不替会话填写确认码。`--resume` 必须与 `--session` 搭配，会话不能与 `--mcp` 搭配。
 
 级联扫描（v1.2 起）默认采用**多 agent 并发编排**（`core/multiagent`）：多个确定性角色 agent 各负责不同主机并行推进——L1 被动段采集器两波并行、端口段/深度指纹/L3 主机链按 agent 池跨主机并行（默认 2 并发，`--agents 1..4` 可调）；同一主机始终严格串行（工具粒度主机闸门 + 每主机共享熔断控制器，限速/熔断/低扰动 HARD 语义不变）。`--serial` 回退 v1.1 单 agent 串行路径；`config.yaml` 可用 `MULTI_AGENT_ENABLED: false` 全局关闭。
 
@@ -205,7 +224,7 @@ python -m cli.main --web                   # 源码目录直接启动（未安�
 
 启动时会**自动打开浏览器**（`--no-web-open` 关闭）；端口被占用时显式报错提示换 `--web-port`。
 
-终端会打印形如 `http://127.0.0.1:8600/?token=<随机令牌>` 的访问地址，浏览器打开即用（令牌也可在页面中手动输入）。极简科技风单页应用（原生 JS，无构建/无 CDN，离线可用），**19 个面板**分四组覆盖全部功能：
+终端会打印形如 `http://127.0.0.1:8600/` 的访问地址，浏览器打开即用——**直接访问模式，无访问令牌、无需登录**。极简科技风单页应用（原生 JS，无构建/无 CDN，离线可用），**19 个面板**分四组覆盖全部功能：
 
 - **工作台**：总览（指标卡 + 图表 + 活动流）、任务中心（实时刷新、状态/类型双层筛选、行内报告）、LLM 会话（聊天台 + 目标/模型覆盖）。
 - **扫描**：级联扫描（实时控制台 + 门控确认弹窗）、快速 L1 流水线、编排扫描（多 agent 并发）、工具调用台（Schema 驱动表单）、监控任务（创建/启停）。
@@ -214,7 +233,9 @@ python -m cli.main --web                   # 源码目录直接启动（未安�
 
 交互与适配：顶栏命令面板（`Ctrl/⌘ K`，面板/报告/任务/动作统一搜索跳转）、活动流抽屉（级别多选、关键字过滤、暂停/继续、来源跳转）、任务详情抽屉、主题切换（自动/浅色/深色，首屏同步应用无闪烁）、响应式侧栏（≤1024px 收起为汉堡菜单，窄屏无横向溢出）。
 
-安全边界（HARD）：仅绑定 `127.0.0.1`；每进程随机令牌，全部 API/WebSocket 校验（`X-Recon-Token` 头或 `?token=`），无令牌一律 401/拒连；任何响应中密钥一律脱敏；L2/L3 的三级确认码与逐项确认由操作者在浏览器弹窗**逐字输入**（非自动代填），门控语义与 CLI 完全一致；扫描在服务进程内运行——多 agent 共享限速/主机闸门/熔断状态对并发扫描同样生效（同目标互斥）。清理的 `artifacts/all` 范围需要二次确认，`audit.log` 与 `reports/` 永不可清理。
+服务重启或休眠后侧栏显示「重连中…」，前端按退避自动重连，服务恢复后数秒内自愈，不需要任何操作；面板提示「无法连接本地服务」时说明后端已停止，重新执行 `--web` 即可。
+
+安全边界（HARD）：仅绑定 `127.0.0.1`；直接访问（无令牌），但拒绝任何跨站借道——仅接受 `Host` 为 `127.0.0.1`/`localhost`/`::1` 的请求，浏览器携带的 `Origin`（及 `Sec-Fetch-Site: cross-site`）必须与本机同源，否则 403 拒绝或 WebSocket 拒连，据此防 DNS rebinding 与本机网页 CSRF；任何响应中密钥一律脱敏（含配置原文与代理 URL 内嵌凭据，保存时用磁盘原值回填避免丢 Key）；L2/L3 的三级确认码与逐项确认由操作者在浏览器弹窗**逐字输入**（非自动代填），门控语义与 CLI 完全一致；扫描在服务进程内运行——多 agent 共享限速/主机闸门/熔断状态对并发扫描同样生效（同目标互斥）。清理的 `artifacts/all` 范围需要二次确认，`audit.log` 与 `reports/` 永不可清理。
 
 情报扩容（L1 被动段，`config.yaml` 配置 Key 即启用，未配置的通道在报告中声明「未启用」）：测绘引擎聚合（FOFA/Quake/ZoomEye/Shodan/Censys/BinaryEdge/Hunter/Netlas/VirusTotal/SecurityTrails）、组织与人员情报（邮箱/ICP 可插拔源/ASN/企业关联插槽）、代码仓库泄漏（GitHub/Gitee，疑似密钥脱敏输出）、搜索引擎 dorking（DuckDuckGo/百度后端链）。详见 `安全策略总览.md` §2.4 与 `docs/扫描能力实现细节.md`。
 
@@ -266,7 +287,7 @@ CLI --session → TUI / Rich → shared session factory → SessionRuntime
   SQLite checkpoints + independently committed usage/execution journal
   dynamic ToolRegistry → code guards + deadlines → evidence/artifacts/reports
 CLI default/cascade → deterministic pipeline / multi-agent cascade (core/multiagent, --serial fallback)
-MCP → existing external-agent tool bridge (L2 prohibited)
+MCP → existing external-agent tool bridge (levels declared by --allow-l1/l2/l3 launch flags)
 ```
 
 模型提出工具与计划；代码决定是否允许执行。原始工具输出是非可信数据；发现需要真实来源支持，普通问答可直接以 XML 标记完成。模型失败、Schema 重试耗尽、预算硬上限及矛盾都可暂停。执行已开始但没有明确完成日志时，恢复必须显式选择 retry/skip；L2 重试也重新逐项确认。

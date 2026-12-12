@@ -1,9 +1,9 @@
 /* recon-agent Web 控制台 — 应用外壳（原生 ES 模块，无构建 / 无 CDN）。
-   职责：面板注册与路由、侧栏三态、主题、顶栏状态、门控确认弹窗（HARD）、命令面板、令牌门、全局事件。
+   职责：面板注册与路由、侧栏三态、主题、顶栏状态、门控确认弹窗（HARD）、命令面板、全局事件。
    各面板在 panel-*.js 中实现，统一导出 PANELS = { id: { title, group, icon, wide, load(params), bind } }。 */
 import {
-  $, $$, KIND_LABEL, SCAN_STATUS, api, catalog, connectWS, disconnectWS, emit, esc, fuzzyScore, getToken, guard, net, on,
-  parseHash, prefs, setActivePanel, setToken, wsSend,
+  $, $$, KIND_LABEL, SCAN_STATUS, api, catalog, connectWS, disconnectWS, emit, esc, fuzzyScore, guard, net, on,
+  parseHash, prefs, setActivePanel, wsSend,
 } from "./core.js";
 import { closeDrawer, confirmBox, icon, registerOverlay, setLoading, toast } from "./components.js";
 import {
@@ -40,8 +40,6 @@ function renderNav() {
 }
 
 /* ================= 路由 ================= */
-let tokenGateOpen = false;
-
 function route() {
   const { panel: name, params } = parseHash(location.hash);
   const section = $(`.panel[data-panel="${CSS.escape(name)}"]`);
@@ -63,7 +61,7 @@ function route() {
   closeDrawer();
   $("#panels").scrollTop = 0;
   if (mqDrawer.matches) setSidebar("closed");
-  if (!tokenGateOpen && typeof panel.load === "function") panel.load(params);
+  if (typeof panel.load === "function") panel.load(params);
 }
 
 /* ================= 侧栏三态 ================= */
@@ -372,65 +370,6 @@ function closePalette() {
   if (palette.detach) { palette.detach(); palette.detach = null; }
 }
 
-/* ================= 令牌门 ================= */
-function showTokenGate(reason = "") {
-  if (tokenGateOpen) return;   // 已打开时不重复覆盖原因、不抢焦点（后台请求的 401 会反复触发）
-  let gate = $("#token-gate");
-  if (!gate) {
-    document.body.insertAdjacentHTML("beforeend", `
-      <div id="token-gate">
-        <h1><span class="brand-mark" aria-hidden="true"></span> RECON-AGENT 控制台</h1>
-        <p>本地服务仅监听 127.0.0.1。请输入访问令牌——在启动 recon-agent 的终端日志中打印。</p>
-        <form autocomplete="off">
-          <input id="token-input" autocomplete="off" spellcheck="false" aria-label="访问令牌" placeholder="访问令牌">
-          <button class="btn primary" type="submit">进入</button>
-        </form>
-        <p id="token-err" class="err-text" role="alert"></p>
-      </div>`);
-    gate = $("#token-gate");
-    gate.addEventListener("submit", submitToken);
-  }
-  tokenGateOpen = true;
-  $("#token-input").value = "";   // 不回显上一次（已失效）的令牌
-  $("#token-err").textContent = reason;
-  gate.classList.remove("hidden");
-  $("#token-input").focus();
-}
-
-async function submitToken(e) {
-  e.preventDefault();
-  const value = $("#token-input").value.trim();
-  if (!value) return;
-  setToken(value);
-  const restore = setLoading(e.target.querySelector("button"), "校验中…");
-  let state = null;
-  let problem = "";
-  try { state = await api("/api/state"); }
-  catch (err) { problem = err.code === 401 ? "令牌校验失败：请核对终端日志中的访问令牌" : (err.message || "无法连接本地服务"); }
-  restore();
-  if (!state || !state.ok) { $("#token-err").textContent = problem || "令牌校验失败"; return; }
-  enterConsole();
-}
-
-/** 令牌有效：关闭令牌门 → 建立实时连接 → 加载当前面板。 */
-function enterConsole() {
-  tokenGateOpen = false;
-  const gate = $("#token-gate");
-  if (gate) gate.classList.add("hidden");
-  connectWS();
-  route();
-}
-
-async function verifyToken() {
-  try { await api("/api/state"); }
-  catch (err) {
-    // 401 已由 unauthorized 事件打开令牌门；网络失败需提示先启动服务
-    if (err.code !== 401) showTokenGate("无法连接本地服务：请先启动 recon-agent Web 控制台，再输入访问令牌。");
-    return;
-  }
-  enterConsole();
-}
-
 /* ================= 全局事件 ================= */
 function bindGlobal() {
   window.addEventListener("hashchange", route);
@@ -438,17 +377,16 @@ function bindGlobal() {
   window.addEventListener("offline", () => { net.online = false; emit("net", { ...net }); });
   // 回到前台时立即重连，而不是等退避计时器
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && getToken()) connectWS();
+    if (!document.hidden) connectWS();
   });
   window.addEventListener("unhandledrejection", (e) => console.error("[recon-web] 未处理的 Promise 拒绝", e.reason));
 
   on("net", renderNet);
   on("ui:error", ({ message }) => toast(message, "err"));
-  on("unauthorized", () => { disconnectWS(); showTokenGate("访问令牌无效或已变更（服务可能已重启），请输入新令牌。"); });
   on("server_restarted", () => {
-    toast("本地服务已重启：任务与会话列表已清空，令牌可能需要重新输入", "warn", { timeout: 8000 });
+    toast("本地服务已重启：任务与会话列表已清空", "warn", { timeout: 8000 });
     const { panel, params } = parseHash(location.hash);
-    if (PANELS[panel] && typeof PANELS[panel].load === "function" && !tokenGateOpen) PANELS[panel].load(params);
+    if (PANELS[panel] && typeof PANELS[panel].load === "function") PANELS[panel].load(params);
   });
   on("log", updateUnread);
   on("logs_cleared", () => { resetActivityUnread(); updateUnread(); });
@@ -460,7 +398,7 @@ function bindGlobal() {
     if (palette.open) { closePalette(); return; }
     // 已有其他弹窗（门控 / 确认框）置顶时不叠加命令面板
     const blocking = [...document.querySelectorAll(".modal-host")].some((el) => el.id !== "palette" && !el.classList.contains("hidden"));
-    if (!blocking && !tokenGateOpen) openPalette();
+    if (!blocking) openPalette();
   });
 }
 
@@ -482,14 +420,6 @@ function hydrateIcons() {
 }
 
 function boot() {
-  // 启动日志打印的地址形如 /?token=…：存入会话存储后从地址栏清除（保留 hash 深链）
-  const url = new URL(location.href);
-  const urlToken = url.searchParams.get("token");
-  if (urlToken) {
-    setToken(urlToken);
-    url.searchParams.delete("token");
-    history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  }
   hydrateIcons();
   renderNav();
   initSidebar();
@@ -501,9 +431,8 @@ function boot() {
   for (const p of Object.values(PANELS)) if (typeof p.bind === "function") p.bind();
   renderNet();
   updateUnread();
-  route();                 // 先切换面板骨架；令牌校验通过后才由 enterConsole 触发加载
-  if (getToken()) verifyToken();
-  else showTokenGate("未检测到访问令牌。");
+  route();                 // 直接访问：先渲染当前面板，再建立实时连接
+  connectWS();
 }
 
 boot();
