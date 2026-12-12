@@ -1,4 +1,4 @@
-"""builtin DNS 查询（L0 纯被动：DoH 公共解析 API + socket 兜底，绝不触碰目标）。"""
+"""builtin DNS 查询（L1 纯被动：DoH 公共解析 API + A 记录 socket 兜底，绝不触碰目标）。"""
 from __future__ import annotations
 
 import asyncio
@@ -34,7 +34,8 @@ class DNSQueryTool(BaseTool):
     """DNS 全记录查询：向公共 DoH 发起查询（目标是第三方解析器，非目标主机）。"""
 
     name = "dns_query"
-    description = "查询域名 A/MX/NS/TXT/SOA 等公开 DNS 记录（纯被动 L0）"
+    description = ("查询域名 A/MX/NS/TXT/SOA/CNAME/AAAA 等公开 DNS 记录（纯被动 L1；"
+                   "非 A 类型依赖 DoH，不可达时显式失败，不以 A 记录代替）")
     risk_level = "低"
     min_level = 1  # v1.1: L0 已并入 L1（基础侦察）
     params_model = DNSParams
@@ -46,14 +47,22 @@ class DNSQueryTool(BaseTool):
         )
 
     async def run(self, params: BaseModel) -> ToolResult:
-        """DoH 查询（多解析器降级链）；全部失败再降级 socket.gethostbyname。"""
+        """DoH 查询（多解析器降级链）；全部失败后仅 A 记录降级系统解析，其余类型显式失败。"""
         assert isinstance(params, DNSParams)
         async with self._limiter.slot():
             try:
                 raw, resolver = await run_sync(self._doh_fetch, params.target, params.rtype)
             except (OSError, KeyError, json.JSONDecodeError, ValueError) as exc:
-                return await self._fallback_socket(params.target, exc)
+                return await self._fallback(params, exc)
         data = json.loads(raw)
+        if params.rtype != "A" and data.get("Status", 0) == 3:
+            # NXDOMAIN（域名未解析）与「解析器不可达」用 error_code 区分：下游的接管检测
+            # 据此判定「未解析死域」而非「查询失败」。A 记录沿用历史语义（成功、空记录）。
+            return ToolResult(
+                name=self.name, success=False, exit_code=1,
+                error=f"DNS {params.rtype} 查询失败: NXDOMAIN（{params.target} 未解析；失败不重试）",
+                error_code="dns_nxdomain",
+            )
         answers = [
             {"name": a.get("name"), "type": a.get("type"), "data": a.get("data")}
             for a in data.get("Answer", [])
@@ -96,6 +105,22 @@ class DNSQueryTool(BaseTool):
             except (OSError, ValueError) as exc:
                 last_exc = exc
         raise last_exc if last_exc else OSError("无可用 DoH 解析器")
+
+    async def _fallback(self, params: DNSParams, exc: Exception) -> ToolResult:
+        """DoH 不可达时的兜底（失败不重试）。
+
+        HARD：socket 系统解析只给得出 A 记录——仅 A 查询走该兜底；其余类型显式失败，
+        绝不把 A 记录冒充成所请求的类型（否则 MX/NS/TXT/CNAME 会被 IP 地址顶替，
+        下游的接管检测、邮件/域名服务器枚举随之得出错误结论）。
+        """
+        if params.rtype == "A":
+            return await self._fallback_socket(params.target, exc)
+        return ToolResult(
+            name=self.name, success=False, exit_code=1,
+            error=(f"DNS {params.rtype} 查询失败: DoH 不可达（{str(exc)[:100]}）；"
+                   "系统解析兜底仅支持 A 记录（失败不重试）"),
+            error_code="dns_resolver_unavailable",
+        )
 
     async def _fallback_socket(self, target: str, exc: Exception) -> ToolResult:
         """DoH 不可达 → socket 系统解析（仅 A 记录，HARD 标注降级）。"""

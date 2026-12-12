@@ -28,26 +28,36 @@ PLATFORMS: dict[str, str] = {
 
 
 def bucket_candidates(domain: str, cap: int, subdomains: list[str] | None = None) -> list[str]:
-    """纯函数：主域（+已发现子域）→ bucket 命名候选（≤cap，去重）。"""
+    """纯函数：主域（+已发现子域）→ bucket 命名候选（≤cap，去重）。
+
+    HARD：候选名必须自带主域标签（组织的可识别词）。只按子域标签（admin/api/app…）或
+    顶级域（edu）拼出的名字在公有云上是通用名——探测到的是任意第三方的桶，命中也与目标无关
+    （曾把别人公开的 ai-static / api-static 桶报成目标的高危发现）。主域派生名排在最前，
+    数量上限优先留给最可能是自有资产的候选。
+    """
     name = domain.split(".")[0].lower().replace("-", "")
-    tld = ".".join(domain.split(".")[-2:]).replace(".", "-")
-    # 子域派生：api.example.com → api / api-static / api-assets（子域常直连桶）
-    sub_names = [s.split(".")[0].lower() for s in (subdomains or [])[:20]]
-    templates = tuple(dict.fromkeys(
-        [n for n in sub_names if n]
-        + [f"{n}-static" for n in sub_names if n]
-        + [f"{n}-assets" for n in sub_names if n]))
-    templates += (
+    dashed = domain.lower().replace(".", "-")
+    templates: tuple[str, ...] = (
         name, f"{name}-backup", f"{name}-backups", f"{name}-static", f"{name}-assets",
         f"{name}-img", f"{name}-images", f"{name}-log", f"{name}-logs", f"{name}-data",
         f"{name}-dev", f"{name}-test", f"{name}-prod", f"{name}-public", f"{name}-files",
         f"{name}-download", f"{name}-media", f"{name}-video", f"{name}-doc", f"{name}-db",
         f"{name}-app", f"{name}-web", f"{name}-tmp", f"{name}-temp",
-        domain.replace(".", "-"), tld, f"{tld}-static", f"{tld}-backup",
+        dashed, f"{dashed}-static", f"{dashed}-backup",
     )
+    # 子域派生：static.hubu.edu.cn → static-hubu / static-hubu-edu-cn / static-static-hubu
+    # （完整主机名规范化后仍带组织词；非本域主机名不参与派生）
+    derived: list[str] = []
+    for site in (subdomains or [])[:20]:
+        site = site.lower().strip(".")
+        if site == domain.lower() or not site.endswith("." + domain.lower()):
+            continue
+        sub = site[: -len(domain) - 1].replace(".", "-")
+        if sub:
+            derived += [f"{sub}-{name}", f"{sub}-{dashed}", f"{sub}-static-{name}"]
     out: list[str] = []
-    for cand in templates:
-        if cand and cand not in out:
+    for cand in templates + tuple(dict.fromkeys(derived)):
+        if cand and name in cand and cand not in out:  # HARD：必须自带主域标签
             out.append(cand)
         if len(out) >= cap:
             break
@@ -103,7 +113,8 @@ class CloudEnumTool(BaseTool):
         platforms = [p for p in params.platforms if p in PLATFORMS]
         buckets = bucket_candidates(domain, self._settings.CLOUD_BUCKET_CAP,
                                     params.subdomains)  # HARD cap
-        notes: list[str] = ["OSS/COS/OBS/Azure 按默认区域探测，命中后建议人工核实其余区域"]
+        notes: list[str] = ["OSS/COS/OBS/Azure 按默认区域探测，命中后建议人工核实其余区域",
+                            "同名桶 ≠ 目标资产：归属需以目标站点引用、CNAME 等证据确认后再定性"]
 
         sem = asyncio.Semaphore(3)
 

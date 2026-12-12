@@ -25,7 +25,7 @@ SENSITIVE_COMMENT_KW = ("todo", "fixme", "hack", "bug", "password", "key",
 
 @register
 class HtmlCrawlerTechnique(Technique):
-    """HTML 结构分析（单次 GET 首页，纯被动 L0）。"""
+    """HTML 结构分析（单次 GET 首页，纯被动 L1）。"""
 
     name = "html_crawler"
     paths = ("/",)

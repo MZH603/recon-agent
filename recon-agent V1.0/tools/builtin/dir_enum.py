@@ -70,9 +70,15 @@ class DirEnumTool(BaseTool):
             list(params.paths) + list(cms_aware_paths(params.cms)) + list(DEFAULT_PATHS)
         ))[: params.max_paths]
 
-        scheme = await self._pick_scheme(netloc)
+        scheme, home_status, home_body = await self._pick_scheme(netloc)
         if scheme is None:
             return ToolResult.err(self.name, f"无法连接 {netloc}（失败不重试，HARD）")
+
+        # 兜底页基线：复用上面首页请求的响应（零额外请求，不占请求预算）。命中路径若与首页
+        # 状态码、响应哈希完全一致，说明站点对任意路径回同一页面（SPA 兜底 / 软 404），不是真实路径——
+        # 与 L3 dir_enum_deep 同口径逐条比对后剔除（单页应用主机曾把 /.env、/.git/HEAD 等 12 条全部报成可访问）。
+        baseline = (home_status, hashlib.sha256(
+            home_body.encode("utf-8", errors="replace")).hexdigest()[:64])
 
         found: list[dict] = []
         stopped_early = False
@@ -103,6 +109,8 @@ class DirEnumTool(BaseTool):
                                   "note": f"robots.txt 暴露内部路径: {', '.join(robots_paths[:6])}",
                                   "hash": hashlib.sha256(body.encode()).hexdigest()[:64]})
 
+        soft_404 = [f["path"] for f in found if (f["status"], f["hash"]) == baseline]
+        found = [f for f in found if (f["status"], f["hash"]) != baseline]
         found.sort(key=lambda e: {"High": 0, "Medium": 1, "Info": 2}.get(e["severity"], 9))
         high_count = sum(1 for f in found if f["severity"] == "High")
         return ToolResult(
@@ -110,20 +118,27 @@ class DirEnumTool(BaseTool):
             success=True,
             data={"host": netloc, "scheme": scheme, "checked": len(merged),
                   "found": found, "stopped_early": stopped_early,
-                  "high_count": high_count, "robots_paths": robots_paths},
+                  "high_count": high_count, "robots_paths": robots_paths,
+                  "soft_404_suppressed": soft_404},
             evidence=[f"GET {scheme}://{netloc}{f['path']} -> {f['status']} "
-                      f"({f['severity']}: {f['note']})" for f in found] or ["无发现"],
+                      f"({f['severity']}: {f['note']})" for f in found]
+            + ([f"兜底页基线 {baseline[0]}：剔除 {len(soft_404)} 条同响应命中"
+                f"（{', '.join(soft_404[:8])}）"] if soft_404 else [])
+            or ["无发现"],
             confidence=0.7,
         )
 
-    async def _pick_scheme(self, netloc: str) -> str | None:
-        """首次探测确定可用 scheme（https → http 各一次；-1=连接失败，失败不重试）。"""
+    async def _pick_scheme(self, netloc: str) -> tuple[str, int, str] | None:
+        """首次探测确定可用 scheme（https → http 各一次；-1=连接失败，失败不重试）。
+
+        同时带回首页响应（状态码, 响应体），供兜底页基线比对复用。
+        """
         for scheme in ("https", "http"):
             async with self._limiter.slot(netloc):
-                status, _ = await run_sync(
+                status, body = await run_sync(
                     self._get_response, f"{scheme}://{netloc}/")
             if status != -1:
-                return scheme
+                return scheme, status, body
         return None
 
     def _get_response(self, url: str) -> tuple[int, str]:

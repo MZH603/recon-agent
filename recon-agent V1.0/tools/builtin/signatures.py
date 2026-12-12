@@ -113,7 +113,7 @@ BODY_SIGNATURES: tuple[tuple[str, str, str, float], ...] = (
     (r"vue(\.min|\.runtime)?\.js", "frontend", "Vue", 0.85),
 )
 
-# 安全响应头存在性（L0 即可判定加固姿态；缺失项由 L2 沙箱探针确认）
+# 安全响应头存在性（L1 即可判定加固姿态；缺失项由 L2 沙箱探针确认）
 SECURITY_HEADER_SIGNATURES: tuple[tuple[str, str], ...] = (
     ("X-Frame-Options", "X-Frame-Options"),
     ("Strict-Transport-Security", "HSTS"),

@@ -342,7 +342,8 @@ class DnsEnumTool(BaseTool):
         if not result.success:
             return []
         return [r.get("data", "") for r in result.data.get("records", [])
-                if r.get("type") == "NS" and r.get("data")]
+                # DoH 应答的记录类型是数字（NS=2）；按字符串 "NS" 比对恒为空，NS 枚举从未生效
+                if r.get("type") in (2, "2", "NS") and r.get("data")]
 
     async def _brute(self, domain: str, words: list[str]) -> dict[str, str]:
         """字典爆破（公共解析器 getaddrinfo，并发受限）。"""

@@ -1,4 +1,4 @@
-"""Wayback Machine 历史端点采集（L0 纯被动：CDX API，只查 archive.org）。"""
+"""Wayback Machine 历史端点采集（L1 纯被动：CDX API，只查 archive.org）。"""
 from __future__ import annotations
 
 import asyncio
@@ -50,7 +50,7 @@ class WaybackTool(BaseTool):
     """历史 URL/端点挖掘：旧接口、下线未删的服务路径 + 历史参数名（对红队常比当前扫描更有价值）。"""
 
     name = "wayback_urls"
-    description = "Wayback CDX 历史端点采集：旧接口/下线路径/历史参数名（纯被动 L0，1-2 次查询）"
+    description = "Wayback CDX 历史端点采集：旧接口/下线路径/历史参数名（纯被动 L1，1-2 次查询）"
     risk_level = "低"
     min_level = 1  # v1.1: L0 已并入 L1（基础侦察）
     params_model = WaybackParams

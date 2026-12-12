@@ -1,4 +1,4 @@
-"""httpx 适配器（L0 被动探活：单次只读 GET；httpx 缺失降级 builtin 指纹探测）。"""
+"""httpx 适配器（L1 被动探活：单次只读 GET；httpx 缺失降级 builtin 指纹探测）。"""
 from __future__ import annotations
 
 from typing import Literal
@@ -23,7 +23,7 @@ class HttpxProbeTool(BaseTool):
     """探活 + Title + 状态码（httpx CLI 优先，缺失降级 builtin）。"""
 
     name = "httpx_probe"
-    description = "单次只读 GET 探活：状态码/标题/跳转（被动 L0）"
+    description = "单次只读 GET 探活：状态码/标题/跳转（被动 L1）"
     risk_level = "低"
     min_level = 1  # v1.1: L0 已并入 L1（基础侦察）
     params_model = HttpxParams

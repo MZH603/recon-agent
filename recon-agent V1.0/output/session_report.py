@@ -94,7 +94,11 @@ def build_session_report(state, level):
             data.frontend_routes.extend(item.get('frontend_routes', []))
             data.doubts.extend(f'{name}: {note}' for note in item.get('limitations', []))
         elif name == 'takeover_check':
-            data.doubts.append(f'{host}: 接管候选（需人工复核） {json.dumps(item, ensure_ascii=False)}')
+            # 只有命中特征页的才是候选；CNAME 未能查询的标未验证；确认无 CNAME 的不进疑点
+            if item.get('vulnerable'):
+                data.doubts.append(f'{host}: 接管候选（需人工复核） {json.dumps(item, ensure_ascii=False)}')
+            elif item.get('vulnerable') is None:
+                data.doubts.append(f'{host}: 接管面未验证（{item.get("note", "CNAME 未能查询")}）')
         elif name in WORKSPACE_TOOLS:
             pass  # Current records are loaded once from the final verified snapshot.
         else:

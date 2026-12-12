@@ -1,4 +1,4 @@
-"""builtin Web 指纹（L0 被动：单次只读 GET；Header/meta/路径三源识别 + 版本精确提取）。
+"""builtin Web 指纹（L1 被动：单次只读 GET；Header/meta/路径三源识别 + 版本精确提取）。
 
 支持 target 带端口（如 127.0.0.1:8080），用于非标准端口与本地靶场。
 签名来源：tools/data/fingerprints.yaml（热加载，支持运行时更新）。
@@ -53,7 +53,7 @@ class FingerprintTool(BaseTool):
     """技术栈识别（Header + meta generator + 页面特征 + robots/sitemap 线索 + 版本）。"""
 
     name = "fingerprint"
-    description = "单次 GET 识别 Web 技术栈：Server/中间件/语言/框架/CMS/版本/WAF/CDN（被动 L0，带来源）"
+    description = "单次 GET 识别 Web 技术栈：Server/中间件/语言/框架/CMS/版本/WAF/CDN（被动 L1，带来源）"
     risk_level = "低"
     min_level = 1  # v1.1: L0 已并入 L1（基础侦察）
     params_model = FingerprintParams
@@ -89,7 +89,7 @@ class FingerprintTool(BaseTool):
         
         findings: dict = {}
         _apply_headers(headers, findings, sigs)
-        _apply_body(body, findings, sigs)
+        _apply_body(body, findings, sigs, host=netloc)
         robots, sitemap = await self._fetch_aux(netloc, used_scheme)
         card_confidence = max([f["confidence"] for f in findings.values()], default=0.5)
         card = {
@@ -144,16 +144,41 @@ def _apply_headers(headers: dict, findings: dict, sigs: FingerprintSignatures) -
             _add(findings, "安全头", name, 1.0, f"[来源: Header {header} 存在]")
 
 
-def _apply_body(body: str, findings: dict, sigs: FingerprintSignatures) -> None:
-    """meta generator + 页面特征 + script 版本提取，来源标注 [来源: 页面]。"""
+_ANCHOR_RE = re.compile(r"<a\b([^>]*)>(.*?)</a>", re.I | re.S)
+_ABS_HREF_RE = re.compile(r"""href\s*=\s*["'](?:(?:https?:)?//([^/"'?#]+)[^"']*)["']""", re.I)
+
+
+def strip_external_anchors(body: str, host: str) -> str:
+    """去掉指向其他主机的整段超链接（含链接文字），仅保留本站内容。
+
+    「页面里链接到某系统」≠「本站运行该系统」：学校主站导航里的
+    oa.example.com/seeyon/… 曾让主站被标成致远OA（置信度 0.9）。
+    同站资源（相对路径、同主机绝对地址）与非超链接标签（script/img 等）原样保留。
+    """
+    host = host.lower()
+
+    def _keep(m: re.Match) -> str:
+        href = _ABS_HREF_RE.search(m.group(1))
+        return " " if href and href.group(1).lower() != host else m.group(0)
+
+    return _ANCHOR_RE.sub(_keep, body)
+
+
+def _apply_body(body: str, findings: dict, sigs: FingerprintSignatures,
+                host: str | None = None) -> None:
+    """meta generator + 页面特征 + script 版本提取，来源标注 [来源: 页面]。
+
+    host 给出时，页面特征只在本站内容上匹配（剔除指向其他主机的超链接）。
+    """
     generator = re.search(r'<meta[^>]+name=["\']generator["\'][^>]+content=["\']([^"\']+)', body, re.I)
     if generator:
         gen_text = generator.group(1)
         version_match = re.search(r"(\d+\.\d+(?:\.\d+)*)", gen_text)
         _add(findings, "generator", gen_text, 0.8, "[来源: meta generator]",
              version=version_match.group(1) if version_match else "")
+    own_text = strip_external_anchors(body, host) if host else body
     for pattern, category, name, conf in sigs.body_signatures:
-        if re.search(pattern, body, re.I):
+        if re.search(pattern, own_text, re.I):
             _add(findings, category, name, conf, "[来源: 页面特征]")
     for match in sigs.script_version_re.finditer(body):
         lib_key = match.group(1).lower()

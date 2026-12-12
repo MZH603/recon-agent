@@ -6,10 +6,12 @@ initialize / notifications/initialized / tools/list / tools/call / ping。
 
 HARD：
 - stdout 只承载协议帧，所有日志/审计走 stderr 与审计文件（utils.logger.set_stderr_mode）；
-- MCP 为非交互模式 → L2 永久禁止；L1 需启动参数 --allow-l1 显式放行；
+- 扫描深度上限由启动参数显式声明，调用方无法自行提升：
+  未声明 → 仅本地工具；--allow-l1 → L1；--allow-l2 / --allow-l3 → 全功能（逐项确认由启动授权替代）；
 - 必须以 --authorized-for 声明授权范围，否则拒绝启动。
 
-运行：recon-agent-mcp --authorized-for example.com --allow-l1
+运行：recon-agent-mcp --authorized-for example.com --allow-l1   # 仅 L1
+      recon-agent-mcp --authorized-for example.com --allow-l3   # 全功能（L1/L2/L3）
   或：python -m server.mcp_server --authorized-for example.com
 """
 from __future__ import annotations
@@ -70,8 +72,11 @@ class MCPProtocol:
 
 
 async def serve(authorized_for: list[str], allow_l1: bool = False,
-                settings: Settings | None = None) -> int:
-    """stdio 主循环（跨平台：阻塞 readline 放线程池，兼容 Windows Proactor）。"""
+                settings: Settings | None = None, *, max_level: int | None = None) -> int:
+    """stdio 主循环（跨平台：阻塞 readline 放线程池，兼容 Windows Proactor）。
+
+    max_level 为显式声明的扫描深度上限（0–3）；缺省时沿用 allow_l1 的 L0/L1 二选一语义。
+    """
     set_stderr_mode()  # HARD: stdout 只承载协议
     _force_utf8_stdio()
     settings = settings or get_settings()
@@ -79,10 +84,11 @@ async def serve(authorized_for: list[str], allow_l1: bool = False,
     if not roots:
         print("[mcp] 启动失败：必须 --authorized-for <域名,域名> 声明授权范围（HARD）", file=sys.stderr)
         return 2
-    bridge = MCPBridge(settings, roots, allow_l1)
+    bridge = MCPBridge(settings, roots, allow_l1, max_level)
     protocol = MCPProtocol(bridge)
-    audit("mcp_server_start", {"roots": roots, "allow_l1": allow_l1})
-    warn(f"[mcp] recon-agent V1.0 MCP 服务器就绪（授权范围: {', '.join(roots)}，L1={'允许' if allow_l1 else '禁止'}）")
+    audit("mcp_server_start", {"roots": roots, "level": bridge.level})
+    warn(f"[mcp] recon-agent V1.0 MCP 服务器就绪（授权范围: {', '.join(roots)}，"
+         f"授权级别: L{bridge.level}）")
     try:
         while True:
             line = await asyncio.to_thread(sys.stdin.readline)
@@ -105,22 +111,27 @@ async def serve(authorized_for: list[str], allow_l1: bool = False,
 
 
 def main(argv: list[str] | None = None) -> int:
-    """独立入口（recon-agent-mcp / python -m server.mcp_server）。"""
+    """独立入口（recon-agent-mcp / python -m server.mcp_server）。
+
+    扫描深度由 --allow-l1 / --allow-l2 / --allow-l3 显式声明（最高者生效）；未声明时仅本地工具可用。
+    """
     argv = list(sys.argv[1:] if argv is None else argv)
     roots: list[str] = []
-    allow_l1 = False
+    level = 0
+    flags = {"--allow-l1": 1, "--allow-l2": 2, "--allow-l3": 3}
     i = 0
     while i < len(argv):
         if argv[i] == "--authorized-for" and i + 1 < len(argv):
             roots = [x for x in argv[i + 1].split(",") if x.strip()]
             i += 2
-        elif argv[i] == "--allow-l1":
-            allow_l1 = True
+        elif argv[i] in flags:
+            level = max(level, flags[argv[i]])
             i += 1
         else:
-            print(f"[mcp] 未知参数 {argv[i]}（支持 --authorized-for / --allow-l1）", file=sys.stderr)
+            print(f"[mcp] 未知参数 {argv[i]}（支持 --authorized-for / --allow-l1 / --allow-l2 / --allow-l3）",
+                  file=sys.stderr)
             return 2
-    return asyncio.run(serve(roots, allow_l1))
+    return asyncio.run(serve(roots, level >= 1, max_level=level))
 
 
 def _force_utf8_stdio() -> None:

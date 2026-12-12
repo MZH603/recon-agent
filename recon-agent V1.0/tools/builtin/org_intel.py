@@ -1,4 +1,4 @@
-"""builtin 人员与组织情报（L0 被动：邮箱采集 / ICP 备案 / ASN 归属 / 企业关联）。
+"""builtin 人员与组织情报（L1 被动：邮箱采集 / ICP 备案 / ASN 归属 / 企业关联）。
 
 四通道独立降级（任一失败/未配置仅记 note，不影响其他通道）：
 - 邮箱：主站 1 次 GET + WHOIS 43/tcp（复用 asset_expander 的原生 whois）
@@ -54,10 +54,10 @@ class OrgIntelParams(BaseModel):
 
 
 class OrgIntelTool(BaseTool):
-    """组织与人员情报聚合（L0 被动：第三方查询 + 目标主站一次只读 GET）。"""
+    """组织与人员情报聚合（L1 被动：第三方查询 + 目标主站一次只读 GET）。"""
 
     name = "org_intel"
-    description = "邮箱采集（主站+WHOIS）/ICP 备案（可插拔）/ASN 归属（ipinfo+bgp.he）/企业关联插槽（被动 L0）"
+    description = "邮箱采集（主站+WHOIS）/ICP 备案（可插拔）/ASN 归属（ipinfo+bgp.he）/企业关联插槽（被动 L1）"
     risk_level = "低"
     min_level = 1  # v1.1: L0 已并入 L1（基础侦察）
     params_model = OrgIntelParams

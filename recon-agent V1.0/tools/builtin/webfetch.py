@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import http.client
+import re
 import time
 import urllib.error
 import urllib.request
@@ -17,6 +18,27 @@ from security.anonymity.egress import (
     report_egress_success,
 )
 from security.anonymity.fingerprint import request_headers
+
+
+def decode_body(raw: bytes, content_type: str = "") -> str:
+    """按响应字符集解码页面正文。
+
+    HARD：禁止把非 UTF-8 页面静默解码成乱码——GBK/GB2312 站点的标题会变成替换符，
+    中文关键词指纹（如「致远」「泛微」）也永远匹配不上。
+    顺序：Content-Type 声明的 charset → UTF-8 → gb18030（中文站点最常见）；
+    均不匹配时退回历史行为（UTF-8 + 替换符）。读取被截断在多字节字符上不算编码不符。
+    """
+    declared = re.search(r"charset\s*=\s*\"?([\w\-]+)", content_type or "", re.I)
+    candidates = [c for c in (declared.group(1) if declared else "", "utf-8", "gb18030") if c]
+    for encoding in candidates:
+        try:
+            return raw.decode(encoding)
+        except LookupError:
+            continue
+        except UnicodeDecodeError as exc:
+            if encoding.lower().replace("_", "-") == "utf-8" and len(raw) - exc.start <= 3:
+                return raw.decode("utf-8", errors="replace")  # 截断处的多字节字符
+    return raw.decode("utf-8", errors="replace")
 
 
 def http_get(
@@ -47,12 +69,13 @@ def http_get(
         opener = build_opener(insecure=insecure)  # 匿名启用=经出口；未启用=直连（历史行为）
         with opener.open(req, timeout=timeout) as resp:
             report_egress_success((time.monotonic() - started) * 1000.0)
-            return resp.status, dict(resp.headers), resp.read(max_bytes).decode("utf-8", errors="replace")
+            return resp.status, dict(resp.headers), decode_body(
+                resp.read(max_bytes), resp.headers.get("Content-Type"))
     except urllib.error.HTTPError as exc:
         # 4xx/5xx 是有效答案，不是失败（出口本身工作正常）
         report_egress_success()
         try:
-            body = exc.read(max_bytes).decode("utf-8", errors="replace")
+            body = decode_body(exc.read(max_bytes), (exc.headers or {}).get("Content-Type"))
         except (OSError, ValueError, http.client.HTTPException):
             body = ""
         return exc.code, dict(exc.headers or {}), body

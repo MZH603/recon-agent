@@ -32,19 +32,27 @@ async def enrich_recon(data: ReconData, settings: Settings) -> None:
     dead_first = [s for s in data.subdomains if s != data.target and s not in alive_set]
     alive_rest = [s for s in data.subdomains if s != data.target and s in alive_set]
     checked_hosts: list[str] = []
+    unverified: list[str] = []
     for host in (dead_first + alive_rest)[:MAX_TAKEOVER_HOSTS]:
         result = await tool.run(TakeoverParams(target=host))
         checked += 1
         info = result.data or {}
-        checked_hosts.append(
-            f"{host}→{info.get('cname') or '无CNAME'}"
-            + ("[候选]" if info.get("vulnerable") else ""))
+        if info.get("vulnerable") is None:  # CNAME 未能查询：不代表无接管面
+            unverified.append(f"{host}（{info.get('note', '')}）")
+            label = "CNAME未确认·接管面未验证"
+        else:
+            label = info.get("cname") or "无CNAME"
+        checked_hosts.append(f"{host}→{label}" + ("[候选]" if info.get("vulnerable") else ""))
         if result.success and info.get("vulnerable"):
             candidates.append(
                 f"{info['host']} → {info['cname']}（{info['provider']}）"
             )
     if candidates:
         data.doubts += [f"[接管候选] {c} [未确认，建议人工核实]" for c in candidates]
+    if unverified:
+        data.notes.append(
+            f"接管面未验证 {len(unverified)} 台（CNAME 查询失败或应答非 CNAME，"
+            f"不得视为无接管面）: {'; '.join(unverified[:12])}")
     data.notes.append(
         f"接管检测: 检查 {checked} 个子域（未解析死域优先 {min(len(dead_first), MAX_TAKEOVER_HOSTS)} 个"
         f"，依据 CNAME→第三方托管后缀→特征页三级指纹），候选 {len(candidates)} 个"

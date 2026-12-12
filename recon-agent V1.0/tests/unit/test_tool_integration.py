@@ -215,7 +215,8 @@ def test_mcp_stdio_eof_closes_bridge(monkeypatch):
     from server import mcp_server
     closed = []
     class Bridge:
-        def __init__(self, *args):
+        level = 0  # serve() 启动日志/审计读取授权级别
+        def __init__(self, *args, **kwargs):
             pass
         async def aclose(self):
             closed.append(True)

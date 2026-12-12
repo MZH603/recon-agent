@@ -1,4 +1,4 @@
-"""builtin 数据源查询工具（L0 被动：外部威胁情报 API 聚合查询）。
+"""builtin 数据源查询工具（L1 被动：外部威胁情报 API 聚合查询）。
 支持：FOFA、Quake、ZoomEye、微步在线、ThreatBook、Shodan、Censys、BinaryEdge、
 Hunter(鹰图)、Netlas、VirusTotal、SecurityTrails。
 """
@@ -28,10 +28,10 @@ class DataSourceQueryParams(BaseModel):
 
 
 class DataSourceQueryTool(BaseTool):
-    """外部威胁情报数据源聚合查询（L0 被动）。"""
+    """外部威胁情报数据源聚合查询（L1 被动）。"""
 
     name = "datasource_query"
-    description = "聚合查询外部威胁情报平台：FOFA/Quake/ZoomEye/微步/ThreatBook/Shodan/Censys/BinaryEdge/Hunter/Netlas/VirusTotal/SecurityTrails（被动 L0）"
+    description = "聚合查询外部威胁情报平台：FOFA/Quake/ZoomEye/微步/ThreatBook/Shodan/Censys/BinaryEdge/Hunter/Netlas/VirusTotal/SecurityTrails（被动 L1）"
     risk_level = "低"
     min_level = 1  # v1.1: L0 已并入 L1（基础侦察）
     params_model = DataSourceQueryParams

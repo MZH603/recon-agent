@@ -1,4 +1,4 @@
-"""子域名接管检测（L0 只读：CNAME 悬空 + 第三方托管"未部署"特征页匹配）。"""
+"""子域名接管检测（L1 只读：CNAME 悬空 + 第三方托管"未部署"特征页匹配）。"""
 from __future__ import annotations
 
 import asyncio
@@ -36,6 +36,27 @@ def match_takeover(body: str) -> str | None:
     return None
 
 
+_IPV4_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+
+
+def cname_targets(records: list[dict]) -> list[str]:
+    """从 CNAME 查询应答中取别名目标（纯函数，便于离线测试）。
+
+    DoH 应答会连同别名目标的 A/AAAA 记录一并返回：只认 CNAME（type=5）；
+    应答缺少类型字段时排除 IPv4 字面量，防止把地址当成别名。
+    """
+    typed = [
+        str(r.get("data", "")).rstrip(".").lower() for r in records
+        if r.get("data") and r.get("type") in (5, "5", "CNAME")
+    ]
+    if typed:
+        return typed
+    return [
+        str(r.get("data", "")).rstrip(".").lower() for r in records
+        if r.get("data") and not _IPV4_RE.match(str(r.get("data")))
+    ]
+
+
 class TakeoverParams(BaseModel):
     """接管检测参数（单主机）。"""
 
@@ -43,10 +64,10 @@ class TakeoverParams(BaseModel):
 
 
 class TakeoverCheckTool(BaseTool):
-    """悬空 CNAME 接管检测（L0）：DNS 查询 + 单次只读 GET，无利用行为。"""
+    """悬空 CNAME 接管检测（L1）：DNS 查询 + 单次只读 GET，无利用行为。"""
 
     name = "takeover_check"
-    description = "子域名接管候选检测：CNAME 悬空 + 托管商特征页（只读，L0）"
+    description = "子域名接管候选检测：CNAME 悬空 + 托管商特征页（只读，L1；CNAME 未能查询时标未验证）"
     risk_level = "低"
     min_level = 1  # v1.1: L0 已并入 L1（基础侦察）
     params_model = TakeoverParams
@@ -58,19 +79,26 @@ class TakeoverCheckTool(BaseTool):
         )
 
     async def run(self, params: BaseModel) -> ToolResult:
-        """CNAME → 第三方托管后缀 → 特征页匹配；无 CNAME 即无接管面。"""
+        """CNAME → 第三方托管后缀 → 特征页匹配；确实查到「无 CNAME」才是无接管面。
+
+        HARD（规则 4：结论必须来自工具真实返回）：CNAME 查询失败（域名未解析等）
+        或应答并非 CNAME 类型时，CNAME 实际未被查询，返回「未验证」而非阴性——
+        未解析死域正是悬挂 CNAME 接管的高发场景。
+        """
         assert isinstance(params, TakeoverParams)
         dns = DNSQueryTool(self._settings)
         result = await dns.run(DNSParams(target=params.target, rtype="CNAME"))
-        cnames = [
-            str(r.get("data", "")).rstrip(".").lower()
-            for r in (result.data or {}).get("records", []) if r.get("data")
-        ] if result.success else []
+        data = result.data or {}
+        if not (result.success and data.get("rtype") == "CNAME"):
+            return self._unverified(params.target, result)
+        # 降级查询（经备用解析器）的结论同样有效，但置信度随之下调
+        certain = 0.6 if result.degraded else 0.9
+        cnames = cname_targets(data.get("records", []))
         if not cnames:
             return ToolResult(
-                name=self.name, success=True,
+                name=self.name, success=True, degraded=result.degraded,
                 data={"host": params.target, "vulnerable": False, "note": "无 CNAME 记录，无接管面"},
-                evidence=[f"DNS CNAME 查询: {params.target} 无别名"], confidence=0.9,
+                evidence=[f"DNS CNAME 查询: {params.target} 无别名"], confidence=certain,
             )
         third_party = [
             c for c in cnames
@@ -78,10 +106,11 @@ class TakeoverCheckTool(BaseTool):
         ]
         if not third_party:
             return ToolResult(
-                name=self.name, success=True,
-                data={"host": params.target, "vulnerable": False,
+                name=self.name, success=True, degraded=result.degraded,
+                data={"host": params.target, "vulnerable": False, "cname": cnames[0],
                       "note": f"CNAME 指向自管/未识别主机: {', '.join(cnames[:3])}"},
-                evidence=[f"CNAME: {', '.join(cnames[:3])}"], confidence=0.8,
+                evidence=[f"CNAME: {', '.join(cnames[:3])}"],
+                confidence=0.6 if result.degraded else 0.8,
             )
         cname = third_party[0]
         provider, body_hit = await self._probe(cname)
@@ -89,6 +118,7 @@ class TakeoverCheckTool(BaseTool):
         return ToolResult(
             name=self.name,
             success=True,
+            degraded=result.degraded,
             data={"host": params.target, "cname": cname, "provider": provider or "未知",
                   "vulnerable": vulnerable,
                   "note": "悬空接管候选：CNAME 指向可认领的第三方托管" if vulnerable
@@ -96,6 +126,28 @@ class TakeoverCheckTool(BaseTool):
             evidence=[f"CNAME {params.target} → {cname}（{provider or '第三方'}）",
                       f"特征页匹配: {'命中' if body_hit else '未命中'}"],
             confidence=0.8 if vulnerable else 0.6,
+        )
+
+    @staticmethod
+    def _unverified(host: str, result: ToolResult) -> ToolResult:
+        """CNAME 未能查询：接管面未验证，不下阴性结论。
+
+        只有解析器明确返回 NXDOMAIN（error_code=dns_nxdomain）才称「未解析死域」；
+        解析器不可达或应答非 CNAME 类型时域名本身可能完全正常，不得误称死域。
+        """
+        dead = result.error_code == "dns_nxdomain"
+        reason = (result.error if dead else
+                  result.error or str((result.data or {}).get("note") or ""))[:160]
+        return ToolResult(
+            name="takeover_check", success=True, degraded=True,
+            data={"host": host, "vulnerable": None,
+                  "note": ("域名未解析（死域）：CNAME 无从查询，悬挂接管风险未验证，"
+                           "需查历史 CNAME 后人工复核" if dead else
+                           "CNAME 未确认：DNS 查询失败（解析器不可用）或应答非 CNAME 类型，接管面未验证"),
+                  "reason": reason},
+            evidence=[f"DNS CNAME 查询: {host} 未取得有效应答"
+                      + ("（域名未解析）" if dead else "（查询失败/应答非 CNAME）")],
+            confidence=0.2,
         )
 
     async def _probe(self, cname: str) -> tuple[str | None, bool]:

@@ -151,9 +151,10 @@ class Settings(BaseModel):
     TOOL_TIMEOUT_SECONDS: float = Field(default=120, gt=0,allow_inf_nan=False)
     SUBDOMAIN_ENUM_TIMEOUT_SECONDS: float = Field(default=1800, ge=120, le=3600)
     TOOL_CLEANUP_SECONDS: float = Field(default=5, gt=0,allow_inf_nan=False)
-    # L3 长耗时工具的默认等待上限：与各自低扰动预算匹配（扰动延迟 2-5s/请求，
-    # dir_enum_deep ≤300 路径+递归+403 绕过 → 上界 ~30 分钟；120s 全局默认必然截断）。
+    # 长耗时工具的默认等待上限：与各自请求预算匹配（120s 全局默认必然截断）。
+    # L2 dir_enum：默认 60 条路径 + scheme 探测 = 61 请求 × 3-10s 限速 → 3-10 分钟。
     TOOL_TIMEOUT_OVERRIDES: dict[str, float] = Field(default_factory=lambda: {
+        "dir_enum": 1200.0,        # ≤80 路径 × 10s 限速上界 + scheme 探测
         "dir_enum_deep": 1800.0,   # ≤300 路径 × 7s 上界 + 递归/绕过/退避
         "param_mining": 900.0,     # ≤80 请求 × 7s 上界 + 基线 + 退避
         "dns_enum": 1800.0,        # 字典 5000/并发 10 × 4s 解析超时上界

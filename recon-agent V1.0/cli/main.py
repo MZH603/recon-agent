@@ -80,7 +80,9 @@ def run(
     auth: bool = typer.Option(False, '--auth', help='打开本次进程的 API 与目标配置页'),
     mcp_mode: bool = typer.Option(False, "--mcp", help="MCP stdio 服务器模式（供第三方 Agent 接入）"),
     authorized_for: str = typer.Option(None, "--authorized-for", help="MCP 模式授权范围（逗号分隔域名，HARD 必填）"),
-    allow_l1: bool = typer.Option(False, "--allow-l1", help="MCP 模式放行 L1（HARD：L2 在 MCP 下永久禁止）"),
+    allow_l1: bool = typer.Option(False, "--allow-l1", help="MCP 模式放行 L1（L2/L3 需 --allow-l2/--allow-l3）"),
+    allow_l2: bool = typer.Option(False, "--allow-l2", help="MCP 模式放行 L2（显式授权；逐项确认由该授权替代）"),
+    allow_l3: bool = typer.Option(False, "--allow-l3", help="MCP 模式放行 L3 全功能（含 L1/L2；逐项确认由该授权替代）"),
     web_mode: bool = typer.Option(False, "--web", help="本地 Web 控制台（极简科技风；HARD：仅 127.0.0.1，本机直接访问）"),
     web_port: int = typer.Option(8600, "--web-port", min=1, max=65535, help="Web 控制台端口"),
     web_open: bool = typer.Option(True, "--web-open/--no-web-open", help="启动后自动打开浏览器"),
@@ -196,7 +198,9 @@ def run(
             from server.mcp_server import serve
 
             roots = [x for x in (authorized_for or "").split(",") if x.strip()]
-            return await serve(roots, allow_l1, settings)
+            # 扫描深度上限取三个放行开关中的最高者（未声明 → 0，仅本地工具）
+            max_level = 3 if allow_l3 else 2 if allow_l2 else 1 if allow_l1 else 0
+            return await serve(roots, allow_l1, settings, max_level=max_level)
         if web_mode:
             from server.web_server import serve_web
 

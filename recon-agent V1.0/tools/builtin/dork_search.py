@@ -1,4 +1,4 @@
-"""builtin 搜索引擎 Dorking（L0 被动：模板引擎 + 无 Key 后端链）。
+"""builtin 搜索引擎 Dorking（L1 被动：模板引擎 + 无 Key 后端链）。
 
 后端链（settings.DORK_BACKENDS 顺序，失败换源不重试同源）：
 - duckduckgo: html.duckduckgo.com/html/（无 Key）
@@ -117,10 +117,10 @@ class DorkSearchParams(BaseModel):
 
 
 class DorkSearchTool(BaseTool):
-    """搜索引擎 Dorking（L0 被动：第三方搜索引擎，不接触目标基础设施）。"""
+    """搜索引擎 Dorking（L1 被动：第三方搜索引擎，不接触目标基础设施）。"""
 
     name = "dork_search"
-    description = "搜索引擎 dorking：site:/filetype:/inurl: 模板库发现被索引敏感文件与后台（被动 L0）"
+    description = "搜索引擎 dorking：site:/filetype:/inurl: 模板库发现被索引敏感文件与后台（被动 L1）"
     risk_level = "低"
     min_level = 1  # v1.1: L0 已并入 L1（基础侦察）
     params_model = DorkSearchParams

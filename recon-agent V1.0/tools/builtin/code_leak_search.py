@@ -1,4 +1,4 @@
-"""builtin 代码仓库泄漏检索（L0 被动：GitHub/Gitee code search + gitleaks 式签名）。
+"""builtin 代码仓库泄漏检索（L1 被动：GitHub/Gitee code search + gitleaks 式签名）。
 
 零目标接触：仅查询 GitHub/Gitee 公开搜索 API，不触碰目标基础设施。
 HARD 脱敏：任何疑似密钥不落原文（不进 data/evidence/报告/缓存）——
@@ -86,10 +86,10 @@ class CodeLeakParams(BaseModel):
 
 
 class CodeLeakSearchTool(BaseTool):
-    """GitHub/Gitee 代码泄漏检索（L0 被动，第三方 API，不接触目标）。"""
+    """GitHub/Gitee 代码泄漏检索（L1 被动，第三方 API，不接触目标）。"""
 
     name = "code_leak_search"
-    description = "GitHub/Gitee 公开代码检索：dork 模板 + gitleaks 式签名，疑似密钥脱敏输出（被动 L0）"
+    description = "GitHub/Gitee 公开代码检索：dork 模板 + gitleaks 式签名，疑似密钥脱敏输出（被动 L1）"
     risk_level = "低"
     min_level = 1  # v1.1: L0 已并入 L1（基础侦察）
     params_model = CodeLeakParams

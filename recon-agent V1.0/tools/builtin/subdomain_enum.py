@@ -1,4 +1,4 @@
-"""子域名枚举与递归拓线（L0 纯被动，多源）。
+"""子域名枚举与递归拓线（L1 纯被动，多源）。
 
 数据源（对照 OneForAll 的无 Key 模块校准）：
 - CT 证书透明度链（crt.sh → certspotter，递归一层）
@@ -65,7 +65,7 @@ def filter_scope(hosts: set[str], domain: str) -> list[str]:
 
 
 class SubdomainEnumTool(BaseTool):
-    """子域名枚举（L0）：CT 链 + OTX/RapidDNS/HackerTarget/urlscan + SAN + 字典验证 + 递归。"""
+    """子域名枚举（L1）：CT 链 + OTX/RapidDNS/HackerTarget/urlscan + SAN + 字典验证 + 递归。"""
 
     name = "subdomain_enum"
     description = "子域名枚举与递归拓线：8 类数据源（CT/OTX/RapidDNS/HackerTarget/urlscan/SAN/字典/递归）+ 存活解析"

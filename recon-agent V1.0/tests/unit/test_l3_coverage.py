@@ -217,7 +217,9 @@ def test_classify_tls_cert():
 
 def test_bucket_candidates_from_subdomains():
     cands = bucket_candidates("example.com", 100, ["api.example.com", "static.example.com"])
-    assert "api" in cands and "api-static" in cands and "static" in cands
+    # 子域派生保留组织词；裸标签（api / static）是公有云通用名，会探测到任意第三方的桶
+    assert "api-example" in cands and "static-example-com" in cands
+    assert "api" not in cands and "static" not in cands and "api-static" not in cands
     assert "example-com" in cands  # 原有模板保留
 
 
